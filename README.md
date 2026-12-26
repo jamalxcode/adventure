@@ -1,6 +1,6 @@
 # The Three Dragons
 
-An original low-poly 3D fantasy adventure that runs in the browser. Explore the kingdom of Atheon, solve puzzles,
+An original 3D fantasy adventure that runs in the browser. Explore the kingdom of Atheon, solve puzzles,
 outwit Karl the Kameleon, and decide the fate of the Gold, Green and Red Dragons: fight them, or win their trust.
 
 **Play:** https://adventure.sala.company
@@ -12,7 +12,8 @@ outwit Karl the Kameleon, and decide the fate of the Gold, Green and Red Dragons
 - **Karl the Kameleon**, a nearly invisible thief who steals what you carry and runs to his lookout. The Crystal of Truth reveals him.
 - **Real puzzles:** a Mirror Hall light-beam puzzle (two solutions), forge levers whose order changes per save, a river crossing, and luring the Green Dragon into the cracked wall.
 - **Finale:** a Shadow Sorcerer boss (dodge shadow orbs, break three pylons), a castle-collapse escape with the Red Dragon in pursuit, and three endings.
-- Comic-strip style characters: big round heads, dot eyes, expressive brows and mouths, dark outlines.
+- Realistic characters and scenery modelled in Blender (`tools/blender/`): scaled dragons with glowing eyes, baked
+  textures with ambient occlusion, sky lighting, soft shadows, bloom and film-like tone mapping.
 - Dodge roll, sword combat with animation, interaction prompts, sanctuary checkpoint, three secrets.
 - Saves in the browser with automatic backup; touch controls with analog stick; quality adapts to slower devices.
 - Optional music files (for example made with Suno) in `src/audio/`; see [src/audio/README.md](src/audio/README.md).

@@ -1,7 +1,8 @@
 import './style.css';
 import {
   Engine, Scene, ArcRotateCamera, HemisphericLight, DirectionalLight, Vector3, Color3, Color4,
-  MeshBuilder, Mesh, ShadowGenerator, GlowLayer, Ray
+  MeshBuilder, Mesh, ShadowGenerator, GlowLayer, Ray, CubeTexture, DefaultRenderingPipeline,
+  SSAO2RenderingPipeline, ImageProcessingConfiguration, Texture
 } from '@babylonjs/core';
 import {
   rooms, roomAt, local, DOORS, doorPoint, doorOpen, buildWalls, riverBoxes, RIVER, PROPS, HIDING,
@@ -11,9 +12,9 @@ import { moveCircle } from './physics.mjs';
 import { DRAGONS, newDragon, stepDragon, hitDragon, KARL, stepKarl } from './ai.mjs';
 import { MIRRORS, startingMirrors, traceBeam, toggleMirror, RUNES, leverOrder, pullLever } from './puzzles.mjs';
 import { endingEligibility, mayEarnTrust, inventoryConsistent, currentObjective, ENDINGS } from './rules.mjs';
-import { makeKit, makeHero, animateHero, makeDragon, animateDragon, makeKarl, animateKarl, makeSorcerer } from './models.js';
+import { loadModels, makeKit, worldUV, makeHero, animateHero, makeDragon, animateDragon, makeKarl, animateKarl, makeSorcerer, makeProp } from './models.js';
 
-/* The Three Dragons: an original low-poly 3D adventure.
+/* The Three Dragons: an original 3D adventure. Models and textures are built in Blender (tools/blender).
    Pure rules live in world/physics/ai/puzzles/rules (.mjs, unit-tested). This file renders and runs them. */
 
 const $ = id => document.getElementById(id);
@@ -201,7 +202,7 @@ let gameTime = 0, msgUntil = 0;
 function msg(t, dur = 4) { notice.textContent = t; notice.style.opacity = '1'; msgUntil = gameTime + dur; }
 
 // ---------- Scene ----------
-let engine, scene, camera, sun, shadows, glow, kit;
+let engine, scene, camera, sun, shadows, glow, kit, models, pipeline, ssao, waterMat;
 const quality = { base: 1, level: 0, frames: 0, time: 0 };
 let hero, heroParts, sorcerer, karlModel;
 const dragons = {}, dragonModels = {};
@@ -216,30 +217,59 @@ function setupScene() {
   quality.base = 1 / Math.min(window.devicePixelRatio || 1, 1.5); engine.setHardwareScalingLevel(quality.base);
   scene = new Scene(engine);
   scene.skipPointerMovePicking = true;
-  scene.clearColor = new Color4(0.62, 0.8, 0.92, 1);
-  scene.fogMode = Scene.FOGMODE_EXP2; scene.fogDensity = 0.011; scene.fogColor = new Color3(0.62, 0.8, 0.92);
+  // Image-based lighting from a physically based sky rendered in Blender (tools/blender/sky.py).
+  const env = CubeTexture.CreateFromPrefilteredData('/textures/sky.env', scene);
+  scene.environmentTexture = env; scene.environmentIntensity = 0.85;
+  const sky = scene.createDefaultSkybox(env, true, 900, 0.25, false);
+  if (sky) { sky.applyFog = false; sky.isPickable = false; }
+  scene.clearColor = new Color4(0.66, 0.76, 0.86, 1);
+  scene.fogMode = Scene.FOGMODE_EXP2; scene.fogDensity = 0.0085; scene.fogColor = new Color3(0.6, 0.68, 0.78);
   camera = new ArcRotateCamera('cam', -Math.PI / 2, 1.0, 15, new Vector3(START_POINT.x, 1.5, START_POINT.z), scene);
   camera.attachControl(canvas, true);
   camera.inputs.removeByType('ArcRotateCameraKeyboardMoveInput');
-  camera.lowerRadiusLimit = 8; camera.upperRadiusLimit = 26; camera.lowerBetaLimit = 0.45; camera.upperBetaLimit = 1.32;
+  camera.lowerRadiusLimit = 6; camera.upperRadiusLimit = 24; camera.lowerBetaLimit = 0.45; camera.upperBetaLimit = 1.38;
   camera.wheelPrecision = 30; camera.panningSensibility = 0; camera.angularSensibilityX = 1400; camera.angularSensibilityY = 1400;
+  camera.minZ = 0.3; camera.maxZ = 1200;
   const hemi = new HemisphericLight('sky', new Vector3(0.2, 1, 0.1), scene);
-  hemi.intensity = 0.62; hemi.groundColor = new Color3(0.35, 0.33, 0.4);
-  sun = new DirectionalLight('sun', new Vector3(-0.5, -1, 0.35), scene);
-  sun.intensity = 0.85; sun.shadowFrustumSize = 44; sun.autoUpdateExtends = false;
-  shadows = new ShadowGenerator(1024, sun);
-  shadows.usePercentageCloserFiltering = true; shadows.bias = 0.002; shadows.darkness = 0.35;
-  glow = new GlowLayer('glow', scene, { mainTextureSamples: 2 }); glow.intensity = 0.35;
+  hemi.intensity = 0.25; hemi.groundColor = new Color3(0.25, 0.22, 0.2);
+  sun = new DirectionalLight('sun', new Vector3(-0.45, -1, 0.55), scene);
+  sun.intensity = 2.6; sun.diffuse = new Color3(1, 0.95, 0.86);
+  sun.shadowFrustumSize = 44; sun.autoUpdateExtends = false;
+  const phone = matchMedia('(pointer: coarse)').matches;
+  shadows = new ShadowGenerator(phone ? 1024 : 2048, sun);
+  shadows.usePercentageCloserFiltering = true; shadows.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
+  shadows.bias = 0.0015; shadows.normalBias = 0.02; shadows.darkness = 0.1;
+  glow = new GlowLayer('glow', scene, { mainTextureSamples: 2 }); glow.intensity = 0.5;
+  // Film-like colour, bloom on bright highlights, anti-aliasing, and soft contact shadows (SSAO) on capable devices.
+  pipeline = new DefaultRenderingPipeline('look', true, scene, [camera]);
+  pipeline.samples = phone ? 1 : 4; pipeline.fxaaEnabled = phone;
+  pipeline.imageProcessingEnabled = true;
+  const ip = pipeline.imageProcessing;
+  ip.toneMappingEnabled = true; ip.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
+  ip.exposure = 1.05; ip.contrast = 1.18;
+  ip.vignetteEnabled = true; ip.vignetteWeight = 1.6; ip.vignetteColor = new Color4(0.05, 0.04, 0.08, 0);
+  pipeline.bloomEnabled = true; pipeline.bloomThreshold = 0.85; pipeline.bloomWeight = 0.3; pipeline.bloomKernel = 48; pipeline.bloomScale = 0.5;
+  pipeline.sharpenEnabled = true; pipeline.sharpen.edgeAmount = 0.25;
+  if (!phone) {
+    ssao = new SSAO2RenderingPipeline('ao', scene, { ssaoRatio: 0.5, blurRatio: 0.5 }, [camera]);
+    ssao.radius = 1.2; ssao.totalStrength = 1.1; ssao.samples = 8; ssao.maxZ = 60; ssao.expensiveBlur = false;
+  }
   kit = makeKit(scene, shadows);
 }
 
-const THEMES = ['#8CC56E', '#C9B98E', '#9ED47F', '#6FAF6A', '#4F9A66', '#B9A77A', '#A9B86A', '#8DAF7E', '#A9BEC6', '#B7C6CF',
-  '#7EB98A', '#AE9F86', '#6E6560', '#7C625A', '#8E9DB0', '#7BB07E', '#9C8E7A', '#6D6577', '#5E5468', '#4B4458'];
+// Ground texture per room (Blender-baked tiling sets) and a tint.
+const GROUND = {
+  0: ['grass', '#FFFFFF'], 1: ['cobble', '#F2DEB0'], 2: ['grass', '#F4FFE0'], 3: ['grass', '#D8E8C8'], 4: ['grass', '#B8CDB0'],
+  5: ['dirt', '#F0E4CC'], 6: ['grass', '#F2E6B0'], 7: ['grass', '#E0E8D0'], 8: ['ice', '#FFFFFF'], 9: ['ice', '#E8F2FF'],
+  10: ['grass', '#E4F4E0'], 11: ['dirt', '#FFF4E4'], 12: ['dirt', '#9A9090'], 13: ['cobble', '#A89088'], 14: ['cobble', '#C8D4E8'],
+  15: ['grass', '#D8ECD0'], 16: ['cobble', '#D8C8B0'], 17: ['dirt', '#9A90A8'], 18: ['dirt', '#7E7690'], 19: ['cobble', '#7C7090']
+};
 const occluder = m => { m.metadata = { occluder: true, y0: m.position.y }; return m; };
 
-function stoneWall(w, h, d, x, z, hex = '#B8AD97', cap = '#D3C9B2') {
-  const m = occluder(kit.box('wall', w, h, d, null, x, h / 2, z, hex));
-  const c = occluder(kit.box('cap', w + 0.15, 0.25, d + 0.15, null, x, h + 0.1, z, cap));
+function stoneWall(w, h, d, x, z, tint = '#FFFFFF', cap = '#C8BEA8') {
+  const m = occluder(kit.box('wall', w, h, d, null, x, h / 2, z, kit.tex('stone', tint)));
+  const c = occluder(kit.box('cap', w + 0.15, 0.25, d + 0.15, null, x, h + 0.1, z, kit.tex('stone', cap)));
+  worldUV(m, 3); worldUV(c, 3);
   m.freezeWorldMatrix(); c.freezeWorldMatrix();
   return m;
 }
@@ -247,7 +277,8 @@ function stoneWall(w, h, d, x, z, hex = '#B8AD97', cap = '#D3C9B2') {
 function buildWorld() {
   rooms.forEach(r => {
     const g = MeshBuilder.CreateGround('ground' + r.id, { width: CELL, height: CELL }, scene);
-    g.position.set(r.x, 0, r.z); g.material = kit.mat(THEMES[r.id]); g.receiveShadows = true; g.freezeWorldMatrix();
+    const [t, tint] = GROUND[r.id];
+    g.position.set(r.x, 0, r.z); g.material = kit.tex(t, tint, { scale: CELL / 4, rough: t === 'ice' ? 0.35 : 0.9 }); g.receiveShadows = true; g.freezeWorldMatrix();
   });
   // Walls and doors
   for (const w of buildWalls()) {
@@ -257,11 +288,11 @@ function buildWorld() {
       const key = itemDef(d.key), along = w.w > w.d, n = 6, span = Math.max(w.w, w.d);
       for (let i = 0; i < n; i++) {
         const o = -span / 2 + (i + 0.5) * (span / n);
-        meshes.push(kit.box('bar', 0.18, WALL_H, 0.18, null, w.cx + (along ? o : 0), WALL_H / 2, w.cz + (along ? 0 : o), key.color, { glow: 0.15 }));
+        meshes.push(kit.cyl('bar', 0.16, 0.16, WALL_H, null, w.cx + (along ? o : 0), WALL_H / 2, w.cz + (along ? 0 : o), kit.metal(key.color, 0.12), { tess: 10 }));
       }
-      meshes.push(kit.box('gate-top', w.w + 0.3, 0.35, w.d + 0.3, null, w.cx, WALL_H - 0.2, w.cz, key.color, { glow: 0.2 }));
+      meshes.push(kit.box('gate-top', w.w + 0.3, 0.35, w.d + 0.3, null, w.cx, WALL_H - 0.2, w.cz, kit.metal(key.color, 0.15)));
     } else if (w.kind === 'crack') {
-      meshes.push(kit.box('cracked', w.w, WALL_H, w.d, null, w.cx, WALL_H / 2, w.cz, '#9C917E'));
+      meshes.push(worldUV(kit.box('cracked', w.w, WALL_H, w.d, null, w.cx, WALL_H / 2, w.cz, kit.tex('stone', '#C8BCA8')), 3));
       for (let i = 0; i < 4; i++) meshes.push(kit.box('crack', 0.14, 1.2, w.d + 0.06, null, w.cx - 1.2 + i * 0.8, 1.2 + (i % 2) * 0.6, w.cz, '#3A332B', { cast: false }));
     } else if (w.kind === 'sealed') {
       const m = kit.box('seal-wall', w.w, WALL_H, w.d, null, w.cx, WALL_H / 2, w.cz, '#9B7BFF', { cast: false });
@@ -273,34 +304,44 @@ function buildWorld() {
   // River and bridge
   for (const b of riverBoxes()) {
     const water = MeshBuilder.CreateGround('river', { width: b.maxX - b.minX, height: b.maxZ - b.minZ }, scene);
-    water.position.set((b.minX + b.maxX) / 2, 0.04, (b.minZ + b.maxZ) / 2);
-    water.material = kit.mat('#3D8FD1', 0.25, 0.9);
+    water.position.set((b.minX + b.maxX) / 2, 0.06, (b.minZ + b.maxZ) / 2);
+    if (!waterMat) {
+      // Glossy, slightly see-through water that reflects the sky; its ripples drift in tick().
+      waterMat = kit.tex('ice', '#123A4E', { scale: 5, rough: 0.02, bump: 0.7 });
+      waterMat.albedoTexture = null; waterMat.alpha = 0.9;
+    }
+    water.material = waterMat;
   }
-  bridgeMesh = kit.box('bridge-placed', RIVER.gap + 0.6, 0.25, RIVER.width + 1.2, null, BRIDGE_SPOT.x, 0.15, rooms[RIVER.room].z + RIVER.lz, '#A8743F');
+  bridgeMesh = worldUV(kit.box('bridge-placed', RIVER.gap + 0.6, 0.25, RIVER.width + 1.2, null, BRIDGE_SPOT.x, 0.15, rooms[RIVER.room].z + RIVER.lz, kit.tex('wood')), 2);
   // Props with collision
   for (const p of PROPS) {
     staticSolids.push(p);
     if (p.kind === 'keep') castleKeep(p);
-    else if (p.kind === 'tower') { occluder(kit.box('tower', p.w, 9, p.d, null, p.cx, 4.5, p.cz, '#8E7E95')); roof(p.cx, p.cz, 9, 3.2, '#5D4B73'); }
+    else if (p.kind === 'tower') { occluder(worldUV(kit.box('tower', p.w, 9, p.d, null, p.cx, 4.5, p.cz, kit.tex('stone', '#B8A8C0')), 3)); roof(p.cx, p.cz, 9, 3.2, '#8A7098'); }
     else if (p.kind === 'furnace') {
-      kit.box('furnace', p.w, 3, p.d, null, p.cx, 1.5, p.cz, '#5A4A48');
-      occluder(kit.box('chimney', 1.4, 4, 1.4, null, p.cx + 2, 4.5, p.cz, '#4A3C3A'));
+      worldUV(kit.box('furnace', p.w, 3, p.d, null, p.cx, 1.5, p.cz, kit.tex('stone', '#8A7470')), 2);
+      occluder(worldUV(kit.box('chimney', 1.4, 4, 1.4, null, p.cx + 2, 4.5, p.cz, kit.tex('stone', '#6E5E5A')), 2));
       forgeFire = kit.box('fire', 2.4, 1, 0.2, null, p.cx, 1.1, p.cz - p.d / 2 - 0.05, '#3A2A2A', { cast: false });
     } else if (p.kind === 'shelf') {
-      occluder(kit.box('shelf', p.w, 3.2, p.d, null, p.cx, 1.6, p.cz, '#6E4B33'));
+      occluder(worldUV(kit.box('shelf', p.w, 3.2, p.d, null, p.cx, 1.6, p.cz, kit.tex('wood', '#C8A890')), 2));
       for (let i = 0; i < 5; i++) kit.box('books', p.w + 0.05, 0.4, p.d + 0.05, null, p.cx, 0.6 + i * 0.55, p.cz, ['#B5483F', '#3F7FB5', '#D9B64A', '#5A9E5A'][i % 4], { cast: false });
     }
   }
-  // Hiding grass (merged per patch for speed)
+  // Hiding grass: tufts modelled in Blender
   for (const h of HIDING) {
-    const blades = [];
-    for (let n = 0; n < 16; n++) {
-      const a = n * 2.4, r = (n % 5) * 0.38;
-      const b = kit.cyl('grass', 0, 0.35, 1.6 + (n % 3) * 0.3, null, h.x + Math.sin(a) * r, 0.8, h.z + Math.cos(a) * r, '#6CB24E', { tess: 4, cast: false });
-      b.rotation.z = Math.sin(a) * 0.15; blades.push(b);
+    for (let n = 0; n < 4; n++) {
+      const a = n * 1.9 + h.x, r = n ? 0.75 : 0;
+      makeProp(kit, models, 'grass', h.x + Math.sin(a) * r, h.z + Math.cos(a) * r, 0.95 + (n % 2) * 0.2, a);
     }
-    const merged = Mesh.MergeMeshes(blades, true);
-    if (merged) { merged.material = kit.mat('#6CB24E'); shadows.addShadowCaster(merged); merged.freezeWorldMatrix(); }
+  }
+  // The land beyond the walls: open meadow fading into haze, with scattered trees.
+  const land = MeshBuilder.CreateGround('land', { width: 700, height: 700 }, scene);
+  land.position.y = -0.03; land.material = kit.tex('grass', '#C8D4B0', { scale: 175, rough: 0.95 }); land.receiveShadows = true;
+  land.isPickable = false; land.freezeWorldMatrix();
+  for (let n = 0; n < 36; n++) {
+    const a = n * 2.39996, r = 62 + (n * 37 % 50);
+    const x = Math.cos(a) * r * 1.25, z = Math.sin(a) * r;
+    makeProp(kit, models, n % 3 ? 'pine' : 'tree', x, z, 1.4 + (n % 4) * 0.35, a);
   }
   // Trees (with trunk collision), only outdoors and away from doors, props and items.
   const outdoor = [0, 2, 3, 4, 5, 6, 7, 8, 10, 11, 15, 17, 18];
@@ -316,11 +357,14 @@ function buildWorld() {
     for (let n = 0; n < 7; n++) {
       const x = r.x + Math.sin(id * 3.1 + n * 2.3) * 7, z = r.z + Math.cos(id * 1.7 + n * 1.9) * 7;
       if ((n + id) % 3 === 0 || !clear(x, z) || Math.hypot(x - r.x, z - r.z) < 3) continue;
-      const s = 0.75 + ((id + n) % 4) * 0.12;
-      kit.box('trunk', 0.55 * s, 2.4 * s, 0.55 * s, null, x, 1.2 * s, z, '#6E4A33').freezeWorldMatrix();
-      const f1 = occluder(kit.ball('leaves', 3 * s, null, x, 3.2 * s, z, dark ? '#4F4A63' : '#2F8A57', { seg: 8 }));
-      const f2 = occluder(kit.ball('leaves', 2.2 * s, null, x + 0.6 * s, 4.1 * s, z - 0.3 * s, dark ? '#655C7C' : '#4DAA6A', { seg: 8 }));
-      f1.freezeWorldMatrix(); f2.freezeWorldMatrix();
+      const s = 0.8 + ((id + n) % 4) * 0.12;
+      const pine = [3, 4, 8].includes(id) || (id === 7 && n % 2);
+      const t = makeProp(kit, models, pine ? 'pine' : 'tree', x, z, s, id * 1.3 + n * 2.1);
+      if (t.leaves) {
+        occluder(t.leaves);
+        if (dark) t.leaves.material = darkLeaves(t.leaves.material);
+        else if (id === 8) t.leaves.material = frostLeaves(t.leaves.material);
+      }
       staticSolids.push({ minX: x - 0.35 * s, maxX: x + 0.35 * s, minZ: z - 0.35 * s, maxZ: z + 0.35 * s, kind: 'tree' });
     }
   }
@@ -329,61 +373,72 @@ function buildWorld() {
     const r = rooms[id], x = r.x + Math.sin(n * 2.1 + id) * 6.5, z = r.z + Math.cos(n * 1.3 + id) * 6.5;
     if (!clear(x, z)) continue;
     const s = 1.6 + (n % 3) * 0.5;
-    kit.ball('rock', s, null, x, 0.4, z, id === 12 ? '#4D4646' : '#8F857A', { seg: 6, scale: [1, 0.6, 1.2] }).freezeWorldMatrix();
+    const rk = makeProp(kit, models, n % 2 ? 'rock1' : 'rock0', x, z, s * 0.55, n * 1.7);
+    if (id === 12) rk.meshes.forEach(m => { m.material = tintedLeaves(m.material, 'mine', '#7A7070'); });
     staticSolids.push({ minX: x - s * 0.4, maxX: x + s * 0.4, minZ: z - s * 0.5, maxZ: z + s * 0.5, kind: 'tree' });
   }
   roomDetails();
 }
 
+// Shadow-land and frosty tree colours: one tinted copy of the leaf material each.
+const leafTints = {};
+function tintedLeaves(src, key, hex) {
+  if (!leafTints[key + src.name]) { const m = src.clone(src.name + '-' + key); m.albedoColor = Color3.FromHexString(hex).toLinearSpace(); leafTints[key + src.name] = m; }
+  return leafTints[key + src.name];
+}
+const darkLeaves = m => tintedLeaves(m, 'dark', '#8A7FA8');
+const frostLeaves = m => tintedLeaves(m, 'frost', '#D8E8F0');
+
 function roof(x, z, h, d, hex) {
   const r = MeshBuilder.CreateCylinder('roof', { diameterTop: 0, diameterBottom: d, height: 2.6, tessellation: 4 }, scene);
-  r.position.set(x, h + 1.3, z); r.rotation.y = Math.PI / 4; r.material = kit.mat(hex); shadows.addShadowCaster(r);
+  r.position.set(x, h + 1.3, z); r.rotation.y = Math.PI / 4; r.material = kit.tex('roof', hex, { scale: 2 }); shadows.addShadowCaster(r); r.receiveShadows = true;
   occluder(r);
 }
 
 function castleKeep(p) {
-  const [wall, dark, banner] = { 1: ['#EAC27A', '#C9963F', '#F5D15D'], 9: ['#DCE6EE', '#9FC0D8', '#9FE7FF'], 19: ['#463A55', '#2C2238', '#A16BCC'] }[p.room];
+  const [wallHex, dark, banner] = { 1: ['#FFE6B8', '#E8A070', '#F5D15D'], 9: ['#E8F2FF', '#A8C8E8', '#9FE7FF'], 19: ['#8A7A9E', '#6A5A80', '#A16BCC'] }[p.room];
+  const wall = kit.tex('stone', wallHex);
   const h = 6, wide = p.w > p.d;
-  occluder(kit.box('keep', p.w, h, p.d, null, p.cx, h / 2, p.cz, wall));
+  occluder(worldUV(kit.box('keep', p.w, h, p.d, null, p.cx, h / 2, p.cz, wall), 3));
   const long = wide ? p.w : p.d, n = Math.floor(long / 1.2);
   for (let i = 0; i < n; i += 2) {
     const o = -long / 2 + 0.6 + i * (long - 1.2) / (n - 1);
-    occluder(kit.box('crenel', 0.8, 0.8, 0.8, null, wide ? p.cx + o : p.cx - p.w / 2 + 0.4, h + 0.4, wide ? p.cz - p.d / 2 + 0.4 : p.cz + o, wall));
+    occluder(worldUV(kit.box('crenel', 0.8, 0.8, 0.8, null, wide ? p.cx + o : p.cx - p.w / 2 + 0.4, h + 0.4, wide ? p.cz - p.d / 2 + 0.4 : p.cz + o, wall), 3));
   }
   for (const s of [-1, 1]) {
     const tx = wide ? p.cx + s * (p.w / 2) : p.cx, tz = wide ? p.cz : p.cz + s * (p.d / 2);
-    occluder(kit.cyl('tower', 2.4, 2.6, h + 3, null, tx, (h + 3) / 2, tz, wall));
+    occluder(worldUV(kit.cyl('tower', 2.4, 2.6, h + 3, null, tx, (h + 3) / 2, tz, wall, { tess: 20 }), 3));
     roof(tx, tz, h + 3, 3.4, dark);
   }
   const front = wide ? { x: p.cx, z: p.cz - p.d / 2 - 0.06, ry: 0 } : { x: p.cx - p.w / 2 - 0.06, z: p.cz, ry: Math.PI / 2 };
-  kit.box('keep-door', 2.2, 3, 0.1, null, front.x, 1.5, front.z, '#4A3324').rotation.y = front.ry;
+  kit.box('keep-door', 2.2, 3, 0.1, null, front.x, 1.5, front.z, kit.tex('wood', '#8A6A50')).rotation.y = front.ry;
   kit.box('banner', 1.4, 2.2, 0.08, null, front.x + (wide ? 3 : 0), 3.6, front.z + (wide ? 0 : 3), banner, { glow: 0.2 }).rotation.y = front.ry;
 }
 
 function roomDetails() {
   // Sun pedestal (sanctuary + ending altar)
-  kit.cyl('pedestal', 1.6, 2.0, 1.1, null, PEDESTAL.x, 0.55, PEDESTAL.z, '#F0CF7A');
+  worldUV(kit.cyl('pedestal', 1.6, 2.0, 1.1, null, PEDESTAL.x, 0.55, PEDESTAL.z, kit.tex('stone', '#FFE8B0'), { tess: 24 }), 1.5);
   kit.ball('sun-orb', 0.8, null, PEDESTAL.x, 1.6, PEDESTAL.z, '#FFD54A', { glow: 0.7 });
   staticSolids.push({ minX: PEDESTAL.x - 0.8, maxX: PEDESTAL.x + 0.8, minZ: PEDESTAL.z - 0.8, maxZ: PEDESTAL.z + 0.8, kind: 'prop' });
-  pedestalCrown = kit.cyl('placed-crown', 0.9, 0.9, 0.5, null, PEDESTAL.x, 2.3, PEDESTAL.z, '#FFE066', { glow: 0.5 });
+  pedestalCrown = kit.cyl('placed-crown', 0.9, 0.9, 0.5, null, PEDESTAL.x, 2.3, PEDESTAL.z, kit.metal('#FFE066', 0.3), { tess: 24 });
   // Nest
   const nest = local(6, 0, 0);
   const ring = MeshBuilder.CreateTorus('nest', { diameter: 5, thickness: 0.9, tessellation: 20 }, scene);
-  ring.position.set(nest.x, 0.3, nest.z); ring.material = kit.mat('#8A6A3C'); ring.receiveShadows = true;
-  nestGold = kit.ball('nest-gold', 1.2, null, nest.x, 0.5, nest.z, '#FFD24D', { glow: 0.3, scale: [1.4, 0.5, 1.2] });
+  ring.position.set(nest.x, 0.3, nest.z); ring.material = kit.tex('bark', '#C8A880', { scale: 3 }); ring.receiveShadows = true;
+  nestGold = kit.ball('nest-gold', 1.2, null, nest.x, 0.5, nest.z, kit.metal('#FFD24D', 0.15), { scale: [1.4, 0.5, 1.2] });
   // Frost mural on the keep wall
   kit.box('mural', 0.08, 2.4, 3.4, null, MURAL.x + 0.4, 1.8, MURAL.z, '#6FA8DC', { glow: 0.25 });
   for (let i = 0; i < 3; i++) kit.ball('mural-dragon', 0.5, null, MURAL.x + 0.32, 1.4 + i * 0.4, MURAL.z - 1 + i, ['#E8B53A', '#3FA568', '#C9483F'][i], { glow: 0.3, cast: false });
   // Archive tablet and blueprint lectern
-  kit.box('tablet', 2.6, 1.8, 0.3, null, TABLET.x, 0.9, TABLET.z, '#7E7A70');
+  worldUV(kit.box('tablet', 2.6, 1.8, 0.3, null, TABLET.x, 0.9, TABLET.z, kit.tex('rock', '#C8C0B0')), 2);
   RUNE_COLORS.forEach((c, i) => kit.ball('rune', 0.35, null, TABLET.x - 0.8 + i * 0.8, 1.3, TABLET.z - 0.18, c, { glow: 0.8, cast: false }));
-  kit.box('lectern', 1, 1.1, 0.7, null, LECTERN.x, 0.55, LECTERN.z, '#6E4B33');
+  worldUV(kit.box('lectern', 1, 1.1, 0.7, null, LECTERN.x, 0.55, LECTERN.z, kit.tex('wood')), 1.5);
   kit.box('blueprint', 0.9, 0.05, 0.6, null, LECTERN.x, 1.15, LECTERN.z, '#7FB6FF', { glow: 0.4, cast: false });
   // Forge levers and anvil
-  kit.box('anvil', 1.4, 0.8, 0.7, null, rooms[13].x - 4.5, 0.4, rooms[13].z + 2.5, '#3E3E46');
+  kit.box('anvil', 1.4, 0.8, 0.7, null, rooms[13].x - 4.5, 0.4, rooms[13].z + 2.5, kit.mat('#3E3E46', 0, 1, { metal: 1, rough: 0.45 }));
   leverMeshes = LEVERS.map((p, i) => {
     kit.box('lever-base', 0.8, 0.5, 0.8, null, p.x, 0.25, p.z, '#4D4A52');
-    const handle = kit.cyl('lever', 0.15, 0.15, 1.5, null, p.x, 1.1, p.z, '#8B8B95');
+    const handle = kit.cyl('lever', 0.15, 0.15, 1.5, null, p.x, 1.1, p.z, kit.mat('#8B8B95', 0, 1, { metal: 1, rough: 0.35 }));
     kit.ball('lever-knob', 0.4, handle, 0, 0.75, 0, RUNE_COLORS[i], { glow: 0.7 });
     staticSolids.push({ minX: p.x - 0.4, maxX: p.x + 0.4, minZ: p.z - 0.4, maxZ: p.z + 0.4, kind: 'prop' });
     return handle;
@@ -395,7 +450,7 @@ function roomDetails() {
     const p = mirrorPos(m);
     kit.cyl('mirror-base', 1, 1.2, 0.3, null, p.x, 0.15, p.z, '#7A7488');
     staticSolids.push({ minX: p.x - 0.55, maxX: p.x + 0.55, minZ: p.z - 0.55, maxZ: p.z + 0.55, kind: 'prop' });
-    return kit.box('mirror', 2.0, 2.2, 0.16, null, p.x, 1.4, p.z, '#CFF6FF', { glow: 0.15 });
+    return kit.box('mirror', 2.0, 2.2, 0.16, null, p.x, 1.4, p.z, kit.mat('#E8F8FF', 0.08, 1, { metal: 1, rough: 0.05 }));
   });
   const tgt = local(14, 6, 6);
   crystalTarget = kit.cyl('beam-target', 0, 1.0, 1.6, null, tgt.x, 1.5, tgt.z, '#6FF0FF', { glow: 0.3, tess: 6 });
@@ -405,12 +460,12 @@ function roomDetails() {
     ring2.position.set(p.x, 1.5, p.z); ring2.material = kit.mat('#7C3CFF', 0.8); sealMeshes[k] = ring2;
   }
   pylonMeshes = PYLONS.map(p => kit.cyl('pylon', 0.3, 1.1, 3, null, p.x, 1.5, p.z, '#9C5CFF', { glow: 0.6, tess: 5 }));
-  sorcerer = makeSorcerer(kit); sorcerer.root.position.set(SORCERER_POINT.x, 0.4, SORCERER_POINT.z); sorcerer.root.rotation.y = Math.PI;
+  sorcerer = makeSorcerer(kit, models); sorcerer.root.position.set(SORCERER_POINT.x, 0.4, SORCERER_POINT.z); sorcerer.root.rotation.y = Math.PI;
   for (const s of SECRETS) kit.ball('sparkle', 0.25, null, s.at.x, 0.8, s.at.z, '#FFFFFF', { glow: 1, cast: false });
   // Torches
   for (const id of [1, 9, 12, 13, 16, 19]) for (const s of [-1, 1]) {
     const p = local(id, s * 7.5, -7.5);
-    kit.cyl('torch', 0.15, 0.15, 1.6, null, p.x, 0.8, p.z, '#5B3E2B', { cast: false });
+    kit.cyl('torch', 0.15, 0.15, 1.6, null, p.x, 0.8, p.z, kit.tex('wood'), { cast: false });
     kit.ball('flame', 0.35, null, p.x, 1.75, p.z, '#FF9A3C', { glow: 1, cast: false });
   }
 }
@@ -420,24 +475,24 @@ function buildItems() {
     const root = kit.node('item-' + it.id);
     if (it.type === 'key') {
       const ring = MeshBuilder.CreateTorus('key-ring', { diameter: 0.6, thickness: 0.16, tessellation: 16 }, scene);
-      ring.parent = root; ring.material = kit.mat(it.color, 0.45); ring.rotation.x = Math.PI / 2; ring.position.y = 0.35;
-      kit.box('key-shaft', 0.14, 0.8, 0.14, root, 0, -0.2, 0, it.color, { glow: 0.45 });
-      kit.box('key-tooth', 0.3, 0.12, 0.14, root, 0.14, -0.5, 0, it.color, { glow: 0.45 });
+      ring.parent = root; ring.material = kit.metal(it.color, 0.3); ring.rotation.x = Math.PI / 2; ring.position.y = 0.35;
+      kit.cyl('key-shaft', 0.13, 0.13, 0.8, root, 0, -0.2, 0, kit.metal(it.color, 0.3));
+      kit.box('key-tooth', 0.3, 0.12, 0.1, root, 0.14, -0.5, 0, kit.metal(it.color, 0.3));
     } else if (it.type === 'sword') {
-      kit.box('blade', 0.16, 1.4, 0.05, root, 0, 0.35, 0, it.color, { glow: 0.25 });
-      kit.box('guard', 0.6, 0.12, 0.15, root, 0, -0.38, 0, '#C9A23F');
+      kit.box('blade', 0.16, 1.4, 0.04, root, 0, 0.35, 0, kit.metal('#DDE6F0', 0.08));
+      kit.box('guard', 0.6, 0.1, 0.14, root, 0, -0.38, 0, kit.metal('#C9A23F'));
       kit.box('grip', 0.12, 0.4, 0.12, root, 0, -0.62, 0, '#5B3E2B');
     } else if (it.type === 'bridge') {
-      kit.box('plank', 1.6, 0.14, 0.7, root, 0, 0, 0, it.color);
+      worldUV(kit.box('plank', 1.6, 0.14, 0.7, root, 0, 0, 0, kit.tex('wood')), 2);
     } else if (it.type === 'crown') {
-      kit.cyl('crown', 0.9, 0.75, 0.45, root, 0, 0, 0, it.color, { glow: 0.5 });
-      for (let i = 0; i < 5; i++) { const a = i / 5 * Math.PI * 2; kit.cyl('spike', 0, 0.18, 0.35, root, Math.sin(a) * 0.38, 0.38, Math.cos(a) * 0.38, it.color, { glow: 0.5, tess: 4 }); }
+      kit.cyl('crown', 0.9, 0.75, 0.45, root, 0, 0, 0, kit.metal(it.color, 0.25), { tess: 24 });
+      for (let i = 0; i < 5; i++) { const a = i / 5 * Math.PI * 2; kit.cyl('spike', 0, 0.18, 0.35, root, Math.sin(a) * 0.38, 0.38, Math.cos(a) * 0.38, kit.metal(it.color, 0.25), { tess: 4 }); }
       kit.ball('gem', 0.2, root, 0, 0.05, 0.42, '#E8483F', { glow: 0.7 });
     } else if (it.type === 'crystal') {
       kit.cyl('crystal', 0, 0.6, 1.0, root, 0, 0.25, 0, it.color, { glow: 0.8, tess: 6 });
       kit.cyl('crystal2', 0.6, 0, 0.5, root, 0, -0.5, 0, it.color, { glow: 0.8, tess: 6 });
     } else {
-      kit.ball('gold-pile', 0.9, root, 0, 0, 0, it.color, { glow: 0.4, scale: [1.2, 0.7, 1] });
+      kit.ball('gold-pile', 0.9, root, 0, 0, 0, kit.metal(it.color, 0.2), { scale: [1.2, 0.7, 1] });
     }
     itemMeshes[it.id] = root;
   }
@@ -826,9 +881,9 @@ function pauseScreen() {
 function spawnCreatures() {
   for (const def of Object.values(DRAGONS)) {
     dragons[def.id] = newDragon(def, local(def.home, 2.5, 0));
-    dragonModels[def.id] = makeDragon(kit, def);
+    dragonModels[def.id] = makeDragon(kit, models, def);
   }
-  karlModel = makeKarl(kit);
+  karlModel = makeKarl(kit, models);
 }
 function karlRandomPoint() {
   for (let n = 0; n < 20; n++) {
@@ -960,7 +1015,6 @@ function tick(dt) {
       m.root.rotation.y = c + df * Math.min(1, dt * 8);
     }
     animateDragon(m, d, gameTime, kit);
-    outlineNear(m.root, d.x, d.z);
   }
 
   // Karl
@@ -979,7 +1033,6 @@ function tick(dt) {
   const kDist = Math.hypot(karl.x - p.x, karl.z - p.z);
   animateKarl(karlModel, karl, gameTime, holding('crystal') || karl.state === 'stunned' ? 1 : kDist < 2.5 ? 0.55 : karl.state === 'flee' ? 0.35 : 0.13);
 
-  outlineNear(sorcerer.root, SORCERER_POINT.x, SORCERER_POINT.z);
   updateBoss(dt); updateEscape(dt); syncDoors(dt); syncItems();
   sealMeshes.SEAL1.setEnabled(!flag('SEAL1')); sealMeshes.SEAL2.setEnabled(!flag('SEAL2'));
   Object.values(sealMeshes).forEach(s => { s.rotation.y = gameTime * 1.5; s.rotation.x = Math.sin(gameTime) * 0.3; });
@@ -996,18 +1049,11 @@ function tick(dt) {
   camera.target.x += (tx - camera.target.x) * Math.min(1, dt * 10);
   camera.target.z += (tz - camera.target.z) * Math.min(1, dt * 10);
   camera.target.y = 1.6;
-  sun.position.set(p.x + 15, 30, p.z - 10);
+  sun.position.set(p.x + 13.5, 30, p.z - 16.5);
+  if (waterMat?.bumpTexture) { waterMat.bumpTexture.vOffset -= dt * 0.08; waterMat.bumpTexture.uOffset += dt * 0.02; }
   if (gameTime > msgUntil) notice.style.opacity = '0';
   renderHud();
   if (Math.floor(state.playSeconds / 15) !== Math.floor((state.playSeconds - dt) / 15)) save();
-}
-
-// Comic outlines cost an extra pass per mesh, so only draw them on characters near the hero.
-function outlineNear(root, x, z) {
-  const on = Math.hypot(x - state.hero.x, z - state.hero.z) < 25;
-  if (root._inkOn === on) return;
-  root._inkOn = on;
-  root.getChildMeshes().forEach(m => { if (!m.name.startsWith('ink-') && m.name !== 'marker' && m.name !== 'shield') m.renderOutline = on; });
 }
 
 // Fade anything that stands between the camera and the hero.
@@ -1071,18 +1117,27 @@ function adaptQuality(dt) {
   quality.frames++; quality.time += dt;
   if (quality.time < 4) return;
   const fps = quality.frames / quality.time; quality.frames = 0; quality.time = 0;
-  if (fps < 28 && quality.level < 4) {
+  if (fps < 28 && quality.level < 5) {
     quality.level++;
-    if (quality.level === 3) glow.isEnabled = false;
-    else engine.setHardwareScalingLevel(quality.base * (1 + quality.level * 0.35));
+    if (quality.level === 1 && ssao) { ssao.dispose(); ssao = null; }
+    else if (quality.level === 4) { glow.isEnabled = false; pipeline.bloomEnabled = false; pipeline.samples = 1; }
+    else engine.setHardwareScalingLevel(quality.base * (1 + (quality.level - 1) * 0.35));
   }
 }
 
 // ---------- Boot ----------
-function boot() {
+async function boot() {
   if (!canvas || !Engine.isSupported()) { msg('3D graphics (WebGL) are not available in this browser. Try an up-to-date Chrome, Edge, Safari or Firefox.', 9999); return; }
-  setupScene(); buildWorld();
-  heroParts = makeHero(kit); hero = heroParts.root;
+  setupScene();
+  msg('Loading the kingdom… 0%', 9999);
+  try {
+    models = await loadModels(scene, f => msg('Loading the kingdom… ' + Math.round(f * 100) + '%', 9999));
+  } catch (e) {
+    console.error(e); msg('The game files could not be loaded. Check your connection and reload the page.', 9999); return;
+  }
+  notice.style.opacity = '0';
+  buildWorld();
+  heroParts = makeHero(kit, models); hero = heroParts.root;
   buildItems(); spawnCreatures(); resetCreatures(null);
   bindInput(); afterLoad();
   window.addEventListener('resize', () => engine.resize());

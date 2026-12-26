@@ -18,7 +18,9 @@ const shots = process.argv[3];
   const press = async k => { await page.keyboard.press(k); await wait(200); };
   const shot = async n => { if (shots) await page.screenshot({ path: `${shots}/${n}.png` }); };
 
-  await page.goto(url); await wait(3500);
+  await page.goto(url);
+  // The 3D models load first, then the title screen opens.
+  await page.waitForSelector('h1.title', { timeout: 120000 }).catch(() => {});
   ok(await page.isVisible('h1.title'), 'title screen shows');
   await shot('01-title');
   await page.click('[data-new]'); await wait(800);

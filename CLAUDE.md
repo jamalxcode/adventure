@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-**The Three Dragons** is an original low-poly 3D fantasy adventure game that runs in the browser, live at
+**The Three Dragons** is an original 3D fantasy adventure game that runs in the browser, live at
 https://adventure.sala.company. The player explores 20 connected areas of the kingdom of Atheon, solves puzzles, deals
 with Karl the Kameleon (a near-invisible thief), and fights or befriends three dragons before a Shadow Sorcerer boss
 and one of three endings. Tech: vanilla JavaScript ES modules + [Babylon.js](https://www.babylonjs.com/)
@@ -40,9 +40,16 @@ There is no linter configured.
   - `src/puzzles.mjs` – Mirror Hall beam tracing and forge lever order (order is derived from a per-save seed).
   - `src/rules.mjs` – endings, trust, inventory consistency, current objective.
 - Rendering / runtime (`.js`, not unit-tested):
-  - `src/models.js` – procedural comic-style characters built from Babylon meshes, with jointed-limb animation.
+  - `src/models.js` – loads the Blender-made GLB models (`public/models/`) and animates their named pivot nodes
+    (legs, arms, wings, tail, jaw...); also the PBR material kit and `worldUV` for tiling textures.
   - `src/main.js` (~1100 lines) – Babylon scene, game loop, interactions, boss fight, castle escape, HUD, input
     (keyboard/mouse/touch), audio, saving. Exposes `window.__td` (game state hooks) which `tests/browser-playtest.cjs` drives.
+- Art pipeline (`tools/blender/`, run with Blender's Python module: `python3 -m venv .bpy && .bpy/bin/pip install bpy`,
+  then `.bpy/bin/python tools/blender/build.py [textures|sky|hero|dragon|karl|sorcerer|scenery]`): models are built from
+  metaballs/curves, procedural materials are baked (colour x AO, normal, roughness) and exported as GLB to `public/models/`;
+  seamless tiling textures go to `public/textures/`. The sky HDR becomes `public/textures/sky.env` via
+  `NODE_PATH=$(npm root -g) node tools/make-env.mjs`. Dragons share one model; `dragon_<id>.jpg` swaps the colour.
+  The glTF import mirrors X, so `models.js` negates Y/Z pivot rotations.
 - `src/text.json` – placeholder for future localisation; player-facing text currently lives in `src/main.js`.
 - `src/style.css` – imported from `main.js`.
 

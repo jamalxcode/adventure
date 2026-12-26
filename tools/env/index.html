@@ -1,0 +1,13 @@
+<!doctype html><html><body><canvas id="c" width="64" height="64"></canvas>
+<script type="module">
+import { Engine, Scene, HDRCubeTexture, EnvironmentTextureTools } from '@babylonjs/core';
+const engine = new Engine(document.getElementById('c'), false);
+const scene = new Scene(engine);
+const tex = new HDRCubeTexture('/sky.hdr', scene, 256, false, true, false, true);
+tex.onLoadObservable.addOnce(async () => {
+  const buf = await EnvironmentTextureTools.CreateEnvTextureAsync(tex, { imageType: 'image/png' });
+  let s = ''; const b = new Uint8Array(buf);
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+  window.__env = btoa(s);
+});
+</script></body></html>
