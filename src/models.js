@@ -2,7 +2,7 @@
 // (colour with ambient occlusion, normal and roughness maps). Each model is a tree of named pivots
 // (legs, arms, wings, tail, jaw...) that the functions below animate.
 import {
-  MeshBuilder, TransformNode, Color3, PBRMaterial, Texture, LoadAssetContainerAsync
+  MeshBuilder, TransformNode, Color3, PBRMaterial, Texture, LoadAssetContainerAsync, Quaternion
 } from '@babylonjs/core';
 import '@babylonjs/loaders/glTF/2.0/glTFLoader.js';
 
@@ -114,32 +114,63 @@ function instance(kit, container, name, { cloneMaterials = false, cast = true } 
 function pivot(n) { if (!n) return null; n.rotationQuaternion = null; n.rotation.set(0, 0, 0); return n; }
 const turn = (n, x = 0, y = 0, z = 0) => { if (n) n.rotation.set(x, -y, -z); };
 
+// Skeleton joints (skinned models). Their rest orientations are arbitrary, so a pose is given as turns about
+// the character's own axes (x: pitch, y: turn, z: lean, same signs as `turn`) and converted into the joint's frame.
+function rig(nodes, refName, names) {
+  const ref = nodes[refName], out = {};
+  for (const name of names) {
+    const n = nodes[name];
+    if (!n) continue;
+    const rest = n.rotationQuaternion ? n.rotationQuaternion.clone() : Quaternion.FromEulerVector(n.rotation);
+    let P = Quaternion.Identity();
+    for (let a = n.parent; a && a !== ref; a = a.parent) P = (a.rotationQuaternion || Quaternion.FromEulerVector(a.rotation)).multiply(P);
+    out[name] = { n, rest, P, Pinv: Quaternion.Inverse(P) };
+  }
+  return out;
+}
+const pose = (j, x = 0, y = 0, z = 0) => {
+  if (!j) return;
+  j.n.rotationQuaternion = j.Pinv.multiply(Quaternion.FromEulerAngles(x, -y, -z)).multiply(j.P).multiply(j.rest);
+};
+
+const HERO_JOINTS = ['hips', 'spine', 'chest', 'neck', 'head', 'cape1', 'cape2',
+  ...['L', 'R'].flatMap(s => ['upArm', 'foreArm', 'hand', 'thigh', 'shin', 'foot'].map(b => b + s))];
 export function makeHero(kit, models) {
   const { root, nodes, meshes } = instance(kit, models.hero, 'hero');
-  const p = { root, meshes, body: pivot(nodes['hero-body']), head: pivot(nodes.head), cape: pivot(nodes.cape) };
-  for (const s of ['L', 'R']) { p['arm' + s] = pivot(nodes['shoulder' + s]); p['leg' + s] = pivot(nodes['hip' + s]); }
-  p.hand = nodes.carry; p.sword = nodes['sword-slot'];
-  return p;
+  return { root, meshes, body: pivot(nodes.hero), j: rig(nodes, 'hero', HERO_JOINTS), hand: nodes.carry, sword: nodes['sword-slot'] };
 }
 
 export function animateHero(p, s) {
   // s: { moving, speed, time, attack (0..1 or -1), dodge (0..1 or -1), carrying, hurt }
-  const fast = s.speed > 5;
-  const swing = s.moving ? Math.sin(s.time * (fast ? 14 : 10)) * (fast ? 0.85 : 0.6) : 0;
-  turn(p.legL, swing); turn(p.legR, -swing);
-  turn(p.armL, -swing * 0.8, 0, -0.06);
-  turn(p.armR, s.carrying ? -0.9 : swing * 0.8, 0, 0.06);
-  p.body.position.y = s.moving ? Math.abs(Math.sin(s.time * 10)) * 0.06 : Math.sin(s.time * 2) * 0.01;
-  turn(p.head, s.hurt ? 0.25 : 0, 0, s.moving ? Math.sin(s.time * 5) * 0.03 : Math.sin(s.time * 1.3) * 0.02);
-  turn(p.cape, s.moving ? 0.3 + Math.abs(swing) * 0.15 : 0.04 + Math.sin(s.time * 1.7) * 0.03);
-  let by = 0, bx = 0;
+  const j = p.j, fast = s.speed > 5, t = s.time * (fast ? 13 : 9.5);
+  const amp = s.moving ? (fast ? 0.75 : 0.55) : 0;
+  const swing = Math.sin(t) * amp;
+  // Legs: thigh swings, the knee bends while the leg travels forward, the foot stays level-ish.
+  const knee = ph => s.moving ? Math.max(0, Math.sin(ph + 1.2)) * (fast ? 1.1 : 0.8) : 0.04;
+  pose(j.thighL, swing); pose(j.shinL, knee(t)); pose(j.footL, -swing * 0.3 - knee(t) * 0.3);
+  pose(j.thighR, -swing); pose(j.shinR, knee(t + Math.PI)); pose(j.footR, swing * 0.3 - knee(t + Math.PI) * 0.3);
+  const breathe = Math.sin(s.time * 2) * 0.02;
+  p.body.position.y = s.moving ? Math.abs(Math.cos(t)) * 0.05 : 0;
+  pose(j.hips, 0, Math.sin(t) * 0.08 * amp, 0);
+  pose(j.spine, s.moving ? 0.06 : breathe * 0.5, -Math.sin(t) * 0.1 * amp, 0);
+  pose(j.chest, breathe, -Math.sin(t) * 0.06 * amp, 0);
+  pose(j.neck, s.hurt ? 0.15 : 0, 0, 0);
+  pose(j.head, s.hurt ? 0.2 : -0.04, Math.sin(s.time * 0.6) * (s.moving ? 0.05 : 0.2), s.moving ? Math.sin(t * 0.5) * 0.03 : 0);
+  // Arms swing against the legs; elbows stay a little bent.
+  pose(j.upArmL, -swing * 0.9, 0, -0.08); pose(j.foreArmL, -0.25 - Math.max(0, -swing) * 0.4); pose(j.handL, 0);
+  let ar = [swing * 0.9, 0, 0.08], fr = -0.25 - Math.max(0, swing) * 0.4;
+  if (s.carrying) { ar = [-0.7, 0, 0.12]; fr = -0.9; }
   if (s.attack >= 0) {
-    const a = s.attack;
-    turn(p.armR, a < 0.35 ? -2.7 * (a / 0.35) : -2.7 + 3.5 * ((a - 0.35) / 0.65), 0, 0.1);
-    by = Math.sin(a * Math.PI) * 0.5;
+    const a = s.attack, up = a < 0.35 ? a / 0.35 : 1 - (a - 0.35) / 0.65;
+    ar = [a < 0.35 ? -2.6 * up : -2.6 + 3.3 * ((a - 0.35) / 0.65), 0, 0.15]; fr = -0.4 * up;
+    pose(j.spine, 0, Math.sin(a * Math.PI) * 0.45, 0);
   }
-  if (s.dodge >= 0) { bx = s.dodge * Math.PI * 2; p.body.position.y = 0.3 * Math.sin(s.dodge * Math.PI); }
-  turn(p.body, bx, by, 0);
+  pose(j.upArmR, ...ar); pose(j.foreArmR, fr); pose(j.handR, 0);
+  // The cloak streams out behind while moving and sways gently at rest.
+  pose(j.cape1, s.moving ? 0.22 + Math.abs(swing) * 0.15 : 0.05 + Math.sin(s.time * 1.7) * 0.03, 0, Math.sin(s.time * 2.3) * 0.04);
+  pose(j.cape2, s.moving ? 0.14 + Math.sin(t * 2) * 0.1 : 0.02 + Math.sin(s.time * 2.1) * 0.04);
+  turn(p.body, s.dodge >= 0 ? s.dodge * Math.PI * 2 : 0, 0, 0);
+  if (s.dodge >= 0) p.body.position.y = 0.3 * Math.sin(s.dodge * Math.PI);
 }
 
 // Dragons share one model; each gets its own colour atlas and glowing eyes.
@@ -193,26 +224,34 @@ export function animateDragon(m, d, time, kit) {
 }
 
 // Karl the Kameleon: a chameleon whose skin shifts colour; nearly invisible unless close.
+const KARL_JOINTS = ['kspine', 'khead', 'keyeL', 'keyeR', ...[0, 1, 2, 3].flatMap(i => ['kleg' + i, 'kfoot' + i]), 'ktail0', 'ktail1', 'ktail2', 'ktail3'];
 export function makeKarl(kit, models) {
   const { root, nodes, meshes } = instance(kit, models.karl, 'karl');
   const skin = meshes.find(m => m.material?.name.startsWith('karl'))?.material;
   // Keep sky reflections from showing through when Karl fades out.
   for (const m of meshes) if (m.material) { m.material.useRadianceOverAlpha = false; m.material.useSpecularOverAlpha = false; }
-  return {
-    root, parts: meshes, skin, body: pivot(nodes.kbody),
-    eyes: [pivot(nodes.keyeL), pivot(nodes.keyeR)], legs: [0, 1, 2, 3].map(i => pivot(nodes['kleg' + i])), tail: pivot(nodes.ktail)
-  };
+  return { root, parts: meshes, skin, body: pivot(nodes.karl), j: rig(nodes, 'karl', KARL_JOINTS) };
 }
 
 export function animateKarl(m, karl, time, visibility) {
+  const j = m.j;
   m.parts.forEach(p => { p.visibility = visibility; });
   if (m.skin) m.skin.albedoColor = Color3.FromHSV(80 + Math.sin(time * 0.7) * 60, 0.45, 1);
-  m.eyes.forEach((e, i) => turn(e, Math.sin(time * 1.7 + i * 2) * 0.4, Math.sin(time * 2.3 + i) * 0.6, 0));
+  // Each eye swivels on its own, like a real chameleon.
+  pose(j.keyeL, Math.sin(time * 1.3) * 0.35, Math.sin(time * 0.9 + Math.sin(time * 0.37) * 3) * 0.7, 0);
+  pose(j.keyeR, Math.sin(time * 1.1 + 2) * 0.35, Math.sin(time * 0.7 + 1 + Math.cos(time * 0.29) * 3) * 0.7, 0);
   const running = karl.state === 'flee' || karl.state === 'stalk';
-  m.body.position.y = running ? Math.abs(Math.sin(time * 14)) * 0.06 : 0;
-  m.legs.forEach((l, i) => turn(l, running ? Math.sin(time * 14 + (i % 2 ? Math.PI : 0) + (i > 1 ? Math.PI : 0)) * 0.6 : 0));
-  turn(m.tail, Math.sin(time * 1.5) * 0.15);
-  turn(m.body, 0, 0, karl.state === 'stunned' ? Math.sin(time * 20) * 0.2 : 0);
+  const t = time * (running ? 13 : 4), walk = running ? 0.6 : 0.12;
+  [0, 1, 2, 3].forEach(i => {
+    const ph = t + (i === 0 || i === 3 ? 0 : Math.PI);
+    pose(j['kleg' + i], Math.sin(ph) * walk, 0, 0);
+    pose(j['kfoot' + i], -Math.sin(ph) * walk * 0.6 + Math.max(0, Math.cos(ph)) * walk * 0.5, 0, 0);
+  });
+  m.body.position.y = running ? Math.abs(Math.sin(t)) * 0.05 : 0;
+  pose(j.kspine, 0, Math.sin(t) * 0.08 * (running ? 1 : 0.3), karl.state === 'stunned' ? Math.sin(time * 20) * 0.2 : 0);
+  pose(j.khead, Math.sin(time * 0.8) * 0.06, -Math.sin(t) * 0.06, 0);
+  const curl = Math.sin(time * 0.9) * 0.12 + (running ? 0.2 : 0);
+  ['ktail0', 'ktail1', 'ktail2', 'ktail3'].forEach((n, i) => pose(j[n], curl * (i + 1) * 0.35, Math.sin(time * 1.4 - i) * 0.05, 0));
 }
 
 // The Shadow Sorcerer: a hooded figure in dark robes with glowing eyes and a staff.

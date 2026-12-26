@@ -249,7 +249,8 @@ def bump(n, height, strength=0.5, dist=0.05, normal=None):
     return b.outputs['Normal']
 
 
-def uv_atlas(objs, margin=0.006, angle=66):
+def uv_atlas(objs, margin=0.006, angle=66, weights=None):
+    """One shared UV atlas. weights: {object: k} gives an object k times more texels per unit (e.g. the face)."""
     bpy.ops.object.select_all(action='DESELECT')
     for o in objs:
         o.select_set(True)
@@ -257,8 +258,89 @@ def uv_atlas(objs, margin=0.006, angle=66):
     bpy.ops.object.mode_set(mode='EDIT')
     bpy.ops.mesh.select_all(action='SELECT')
     bpy.ops.uv.smart_project(angle_limit=math.radians(angle), island_margin=margin, scale_to_bounds=False)
+    if weights:
+        bpy.ops.object.mode_set(mode='OBJECT')
+        for o, k in weights.items():
+            uv = o.data.uv_layers.active.data
+            for d in uv:
+                d.uv = d.uv * k
+        bpy.ops.object.mode_set(mode='EDIT')
+        bpy.ops.mesh.select_all(action='SELECT')
     bpy.ops.uv.pack_islands(margin=margin, rotate=True)
     bpy.ops.object.mode_set(mode='OBJECT')
+
+
+# ---------- rigs ----------
+
+def make_rig(name, bones, parent=None):
+    """bones: list of (name, head, tail, parent_name) in game axes. Returns the armature object."""
+    arm = bpy.data.armatures.new(name)
+    rig = link(bpy.data.objects.new(name, arm))
+    bpy.ops.object.select_all(action='DESELECT')
+    bpy.context.view_layer.objects.active = rig
+    rig.select_set(True)
+    bpy.ops.object.mode_set(mode='EDIT')
+    for bn, h, t, par in bones:
+        eb = arm.edit_bones.new(bn)
+        eb.head, eb.tail = P(*h), P(*t)
+        eb.roll = 0
+        if par:
+            eb.parent = arm.edit_bones[par]
+            eb.use_connect = False
+    bpy.ops.object.mode_set(mode='OBJECT')
+    if parent is not None:
+        set_parent(rig, parent)
+    return rig
+
+
+def _seg_dist(p, a, b):
+    ab = b - a
+    t = max(0.0, min(1.0, (p - a).dot(ab) / max(ab.length_squared, 1e-9)))
+    return (a + ab * t - p).length
+
+
+def skin(obj, rig, allowed, power=6.0, soft=0.006):
+    """Vertex weights from the distance to the allowed bones (nearest bone dominates, joints blend)."""
+    bones = {b.name: (b.head_local.copy(), b.tail_local.copy()) for b in rig.data.bones if b.name in allowed}
+    groups = {n: (obj.vertex_groups.get(n) or obj.vertex_groups.new(name=n)) for n in bones}
+    mw = obj.matrix_world
+    for v in obj.data.vertices:
+        p = mw @ v.co
+        ws = {n: 1.0 / (_seg_dist(p, a, b) + soft) ** power for n, (a, b) in bones.items()}
+        tot = sum(ws.values())
+        for n, w in ws.items():
+            w /= tot
+            if w > 0.01:
+                groups[n].add([v.index], w, 'REPLACE')
+
+
+def bind(objs, rig, name):
+    """Join skinned parts into one mesh and attach it to the armature."""
+    bpy.ops.object.select_all(action='DESELECT')
+    for o in objs:
+        o.parent = None
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+    if len(objs) > 1:
+        bpy.ops.object.join()
+    body = bpy.context.active_object
+    body.name = name
+    body.parent = rig
+    body.matrix_parent_inverse = rig.matrix_world.inverted()
+    m = body.modifiers.new('rig', 'ARMATURE')
+    m.object = rig
+    return body
+
+
+def bone_parent(obj, rig, bone):
+    bpy.context.view_layer.update()
+    mw = obj.matrix_world.copy()
+    obj.parent = rig
+    obj.parent_type = 'BONE'
+    obj.parent_bone = bone
+    bpy.context.view_layer.update()
+    obj.matrix_world = mw
+    return obj
 
 
 def _bake_into(objs, img, kind, samples=1, pass_filter=None):

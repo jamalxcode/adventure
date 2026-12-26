@@ -985,7 +985,7 @@ function tick(dt) {
   hero.rotation.y = cur + diff * Math.min(1, dt * 14);
   animateHero(heroParts, { moving: H.moving || H.dodgeT >= 0, speed: H.speed, time: gameTime, attack: H.attackT, dodge: H.dodgeT, carrying: !!state.held && !holding('sword'), hurt: H.invuln > 0.5 && H.dodgeT < 0 });
   const hidden = heroHidden();
-  showMesh(heroParts.body, hidden ? 0.5 : H.invuln > 0 && Math.floor(gameTime * 12) % 2 ? 0.4 : 1);
+  showMesh(heroParts.root, hidden ? 0.5 : H.invuln > 0 && Math.floor(gameTime * 12) % 2 ? 0.4 : 1);
 
   if (flag('SANCTUARY') && roomAt(p.x, p.z) === 1 && p.health < 3) { H.healT += dt; if (H.healT > 3) { H.healT = 0; p.health++; msg('The sanctuary heals you.', 1.5); renderHud(true); } }
 

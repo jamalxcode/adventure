@@ -11,7 +11,7 @@ import shutil
 import numpy as np
 import bpy
 from mathutils import Vector
-from lib import (P, reset, link, empty, set_parent, blob, finish_mesh, mesh_from, subsurf, solidify, apply_mods,
+from lib import (make_rig, skin, bind, bone_parent, P, reset, link, empty, set_parent, blob, finish_mesh, mesh_from, subsurf, solidify, apply_mods,
                  proc_material, hexcol, mix, ramp, bump, uv_atlas, _bake_into, pixels, save_jpg, textured_material,
                  flat_material, assign, export_glb, Nodes, OUT_MODELS, OUT_TEX, WORK)
 
@@ -246,7 +246,7 @@ def m_hair(col, tip):
         c = mix(n, c, (1.15, 1.1, 1.0, 1), _math(n, 'MULTIPLY', _up(n), 0.5), 'MULTIPLY')
         n.set(b.inputs['Base Color'], c)
         n.set(b.inputs['Roughness'], 0.5)
-        n.set(b.inputs['Normal'], bump(n, strands.outputs['Fac'], 0.6, 0.02))
+        n.set(b.inputs['Normal'], bump(n, strands.outputs['Fac'], 0.25, 0.02))
     return proc_material('hair', build)
 
 
@@ -325,11 +325,11 @@ def m_rock(base='#8A847C'):
 
 # ---------- baking a whole model into one atlas ----------
 
-def bake_model(name, objs, size=1024, variants=None, ao_strength=0.9, ao_samples=64):
+def bake_model(name, objs, size=1024, variants=None, ao_strength=0.9, ao_samples=64, uv_weights=None):
     """objs: meshes that already carry procedural materials. Bakes colour x AO, normal and roughness
     into one atlas and swaps in an exportable material. variants: {suffix: callable()} that re-assign
     procedural materials for alternate colour atlases (saved as extra JPGs in public/textures)."""
-    uv_atlas(objs)
+    uv_atlas(objs, weights=uv_weights)
     aoimg = bpy.data.images.new(name + '_ao', size, size, alpha=False)
     aoimg.colorspace_settings.name = 'Non-Color'
     _bake_into(objs, aoimg, 'AO', ao_samples)
@@ -517,76 +517,249 @@ def build_dragon():
 # Hero
 # =====================================================================
 
+def _sep(n):
+    return n('SeparateXYZ', Vector=_obj(n))
+
+
+def _step(n, v, edge, soft=0.006):
+    return _map(n, v, edge - soft, edge + soft)
+
+
+def _near(n, pt, r, mirror=False):
+    """1 within r of a point (game axes), fading out to 2r. mirror: match both sides (|x|)."""
+    sep = _sep(n)
+    x = _math(n, 'ABSOLUTE', sep.outputs['X']) if mirror else sep.outputs['X']
+    v = n('CombineXYZ', X=x, Y=sep.outputs['Y'], Z=sep.outputs['Z']).outputs[0]
+    q = P(*pt)
+    if mirror:
+        q.x = abs(q.x)
+    d = n('VectorMath', _operation='DISTANCE')
+    n.set(d.inputs[0], v)
+    d.inputs[1].default_value = q
+    return _map(n, d.outputs['Value'], r * 2, r)
+
+
+def m_hero_body():
+    """Skin, tunic, trousers, gloves and boots on one continuous body, chosen by region."""
+    def build(n, b):
+        sep = _sep(n)
+        Z, ax = sep.outputs['Z'], _math(n, 'ABSOLUTE', sep.outputs['X'])
+        arm = _step(n, ax, 0.236, 0.004)
+        notarm = _math(n, 'SUBTRACT', 1.0, arm)
+        torso = _math(n, 'MULTIPLY', notarm, _math(n, 'MULTIPLY', _step(n, Z, 0.98), _math(n, 'SUBTRACT', 1.0, _step(n, Z, 1.86))))
+        sleeve = _math(n, 'MULTIPLY', arm, _step(n, Z, 1.46))
+        glove = _math(n, 'MULTIPLY', arm, _math(n, 'SUBTRACT', 1.0, _step(n, Z, 1.2)))
+        legs = _math(n, 'MULTIPLY', notarm, _math(n, 'SUBTRACT', 1.0, _step(n, Z, 0.98)))
+        boots = _math(n, 'MULTIPLY', legs, _math(n, 'SUBTRACT', 1.0, _step(n, Z, 0.56)))
+        trousers = _math(n, 'SUBTRACT', legs, boots)
+        tunic = _math(n, 'ADD', torso, sleeve)
+        band = lambda z0, z1: _math(n, 'MULTIPLY', _step(n, Z, z0, 0.003), _math(n, 'SUBTRACT', 1.0, _step(n, Z, z1, 0.003)))
+        trim = _math(n, 'ADD', _math(n, 'MULTIPLY', notarm, _math(n, 'ADD', band(1.835, 1.865), band(0.985, 1.015))),
+                     _math(n, 'MULTIPLY', arm, band(1.46, 1.485)), clamp=True)
+        o = _obj(n)
+        mottle = n('TexNoise', Vector=o, Scale=9, Detail=3)
+        pores = n('TexNoise', Vector=o, Scale=160, Detail=3)
+        w1 = n('TexWave', _wave_type='BANDS', _bands_direction='X', Vector=o, Scale=260, Distortion=0.4)
+        w2 = n('TexWave', _wave_type='BANDS', _bands_direction='Z', Vector=o, Scale=260, Distortion=0.4)
+        folds = n('TexNoise', Vector=o, Scale=5.0, Detail=2, Distortion=0.8)
+        crack = n('TexVoronoi', _feature='DISTANCE_TO_EDGE', Vector=o, Scale=70)
+        wear = n('TexNoise', Vector=o, Scale=14, Detail=6)
+        skin = mix(n, hexcol('#D69E7A'), hexcol('#C97B66'), _map(n, mottle.outputs['Fac'], 0.45, 0.75, 0, 0.35))
+        skin = mix(n, skin, hexcol('#D98270'), _math(n, 'MULTIPLY', _near(n, (0.076, 2.198, 0.103), 0.027, True), 0.4))
+        skin = mix(n, skin, hexcol('#A65A4E'), _near(n, (0, 2.161, 0.136), 0.013))
+        cloth = mix(n, hexcol('#2E5E9E'), hexcol('#183564'), _map(n, folds.outputs['Fac'], 0.35, 0.7))
+        cloth = mix(n, cloth, hexcol('#C9A44A'), trim)
+        trou = mix(n, hexcol('#4E4034'), hexcol('#2C241D'), _map(n, folds.outputs['Fac'], 0.35, 0.7))
+        leath = mix(n, hexcol('#5A3822'), hexcol('#2E1C10'), _map(n, wear.outputs['Fac'], 0.4, 0.7))
+        boot = mix(n, hexcol('#3E2616'), hexcol('#1E120A'), _map(n, wear.outputs['Fac'], 0.4, 0.7))
+        c = mix(n, skin, cloth, tunic)
+        c = mix(n, c, trou, trousers)
+        c = mix(n, c, leath, glove)
+        c = mix(n, c, boot, boots)
+        n.set(b.inputs['Base Color'], c)
+        clothm = _math(n, 'ADD', tunic, trousers)
+        leatherm = _math(n, 'ADD', glove, boots)
+        skinm = _math(n, 'SUBTRACT', 1.0, _math(n, 'ADD', clothm, leatherm), clamp=True)
+        r = _math(n, 'ADD', _math(n, 'MULTIPLY', skinm, 0.5), _math(n, 'ADD', _math(n, 'MULTIPLY', clothm, 0.88), _math(n, 'MULTIPLY', leatherm, 0.5)))
+        n.set(b.inputs['Roughness'], r)
+        weave = _math(n, 'MULTIPLY', w1.outputs['Fac'], w2.outputs['Fac'])
+        h = _math(n, 'MULTIPLY', clothm, _math(n, 'ADD', _math(n, 'MULTIPLY', weave, 0.04), _math(n, 'MULTIPLY', folds.outputs['Fac'], 2.0)))
+        h = _math(n, 'ADD', h, _math(n, 'MULTIPLY', skinm, _math(n, 'MULTIPLY', pores.outputs['Fac'], 0.15)))
+        h = _math(n, 'ADD', h, _math(n, 'MULTIPLY', leatherm, _map(n, crack.outputs['Distance'], 0, 0.08, 0, 0.5)))
+        h = _math(n, 'ADD', h, _math(n, 'MULTIPLY', trim, 0.5))
+        n.set(b.inputs['Normal'], bump(n, h, 0.35, 0.02))
+    return proc_material('herobody', build)
+
+
+HERO_BONES = [
+    ('hips', (0, 1.08, 0), (0, 1.3, 0), None),
+    ('spine', (0, 1.3, 0), (0, 1.56, 0), 'hips'),
+    ('chest', (0, 1.56, 0), (0, 1.84, 0), 'spine'),
+    ('neck', (0, 1.84, 0), (0, 2.0, 0.01), 'chest'),
+    ('head', (0, 2.0, 0.01), (0, 2.38, 0.0), 'neck'),
+    ('cape1', (0, 1.96, -0.21), (0, 1.48, -0.31), 'chest'),
+    ('cape2', (0, 1.48, -0.31), (0, 0.98, -0.4), 'cape1'),
+]
+for _s, _n in ((-1, 'L'), (1, 'R')):
+    HERO_BONES += [
+        ('upArm' + _n, (_s * 0.205, 1.8, -0.01), (_s * 0.275, 1.48, 0.0), 'chest'),
+        ('foreArm' + _n, (_s * 0.275, 1.48, 0.0), (_s * 0.29, 1.2, 0.03), 'upArm' + _n),
+        ('hand' + _n, (_s * 0.29, 1.2, 0.03), (_s * 0.297, 1.03, 0.045), 'foreArm' + _n),
+        ('thigh' + _n, (_s * 0.1, 1.1, 0.0), (_s * 0.11, 0.62, 0.02), 'hips'),
+        ('shin' + _n, (_s * 0.11, 0.62, 0.02), (_s * 0.115, 0.12, 0.0), 'thigh' + _n),
+        ('foot' + _n, (_s * 0.115, 0.12, 0.0), (_s * 0.115, 0.04, 0.16), 'shin' + _n),
+    ]
+
+
+HEAD_XF = [None]
+
+
 def build_hero():
+    """A skinned hero: one continuous body (clothes painted by region), sculpted face, hair locks and a cloak,
+    on a skeleton the game animates bone by bone."""
     reset()
     root = empty('hero')
-    body = empty('hero-body', (0, 0, 0), root)
-    skin_c, tunic, tunic_d, trousers, leather, hair_c, cloak = '#D9A27E', '#2B5A98', '#1A3866', '#4A3C30', '#4E3020', '#4A2E1C', '#A3302A'
-    S, T, TR, L, H, C = [], [], [], [], [], []
+    rig = make_rig('herorig', HERO_BONES, root)
+    parts = []  # (object, allowed bones)
 
-    T.append(blob('tunic', [
-        dict(p=(0, 1.74, 0), R=0.2, s=(1.3, 1.15, 0.8)),
-        dict(p=(0, 1.5, 0), R=0.18, s=(1.15, 1.1, 0.78)),
-        dict(p=(0, 1.24, 0), R=0.2, s=(1.2, 0.85, 0.85)),
-        dict(p=(0, 1.1, 0), R=0.21, s=(1.2, 0.5, 0.9)),
-        *[dict(p=(s * 0.22, 1.86, 0), R=0.09) for s in (-1, 1)],
-    ], res=0.018, parent=body, decimate=2500))
-    S.append(blob('neckm', seg((0, 1.9, 0), (0, 2.14, 0.01), 0.06, 0.058), res=0.012, parent=body, decimate=300))
-    L.append(blob('belt', [dict(p=(0, 1.34, 0), R=0.19, s=(1.2, 0.2, 0.86))], res=0.012, parent=body, decimate=500))
-    L.append(blob('strap', [*seg((-0.2, 1.9, 0.12), (0.17, 1.36, 0.16), 0.025, 0.025, s=(1, 1, 0.5))], res=0.01, parent=body, decimate=400))
+    torso = blob('torso', [
+        dict(p=(0, 1.15, 0), R=0.17, s=(1.25, 0.8, 0.85)),
+        *[dict(p=(s * 0.08, 1.12, -0.05), R=0.1) for s in (-1, 1)],
+        dict(p=(0, 1.38, 0.01), R=0.15, s=(1.15, 1.0, 0.78)),
+        dict(p=(0, 1.62, 0.01), R=0.17, s=(1.35, 1.0, 0.8)),
+        *[dict(p=(s * 0.08, 1.66, 0.07), R=0.09, s=(1.1, 0.8, 0.7)) for s in (-1, 1)],
+        *[dict(p=(s * 0.21, 1.78, -0.01), R=0.09) for s in (-1, 1)],
+        *[dict(p=(s * 0.09, 1.86, -0.02), R=0.075) for s in (-1, 1)],
+        *seg((0, 1.84, 0), (0, 2.02, 0.0), 0.076, 0.07),
+        dict(p=(0, 1.02, 0), R=0.2, s=(1.2, 0.42, 0.95)),
+    ], res=0.012, decimate=3200)
+    parts.append((torso, ['hips', 'spine', 'chest', 'neck']))
 
-    cape = empty('cape', (0, 1.95, -0.14), body)
-    outline = [(-0.25, 1.97, -0.2), (0, 2.0, -0.23), (0.25, 1.97, -0.2), (0.33, 1.05, -0.36), (0.1, 0.98, -0.4),
-               (-0.1, 0.98, -0.4), (-0.33, 1.05, -0.36)]
-    C.append(sheet('cloak', outline, cape, thick=0.02, sag=0.03, cuts=3))
-    C.append(blob('hood', [dict(p=(0, 1.98, -0.08), R=0.14, s=(1.5, 0.45, 1.1))], res=0.012, parent=cape, decimate=500))
-
-    head = empty('head', (0, 2.12, 0), body)
-    S.append(blob('face', [
-        dict(p=(0, 2.33, -0.01), R=0.165, s=(0.86, 1.05, 1.0)),
-        dict(p=(0, 2.2, 0.035), R=0.12, s=(0.82, 0.85, 0.92)),
-        dict(p=(0, 2.27, 0.155), R=0.026, s=(0.75, 1.4, 1.1)),
-        *[dict(p=(s * 0.145, 2.3, -0.01), R=0.04, s=(0.45, 1, 0.75)) for s in (-1, 1)],
-    ], res=0.008, parent=head, decimate=2200))
-    H.append(blob('hairm', [
-        dict(p=(0, 2.41, -0.03), R=0.17, s=(0.95, 0.68, 1.05)),
-        dict(p=(0, 2.34, -0.09), R=0.16, s=(0.95, 0.9, 0.8)),
-        dict(p=(0.03, 2.45, 0.09), R=0.075, s=(1.6, 0.5, 0.9)),
-        dict(p=(-0.08, 2.43, 0.1), R=0.055),
-        *[dict(p=(s * 0.12, 2.32, 0.02), R=0.04, s=(0.6, 1.4, 1)) for s in (-1, 1)],
-    ], res=0.01, parent=head, decimate=1500))
-    for s in (-1, 1):
-        H.append(blob('brow' + str(s), [dict(p=(s * 0.055, 2.355, 0.135), R=0.022, s=(1.7, 0.35, 0.6))], res=0.005, parent=head, decimate=80))
-    eyes = []
-    for s in (-1, 1):
-        eyes.append(ico('eyewhite', (s * 0.055, 2.315, 0.118), 0.024, head, sub=2))
-        eyes.append(ico('iris', (s * 0.055, 2.315, 0.136), 0.011, head, sub=1))
+    head = blob('headm', [
+        dict(p=(0, 2.3, -0.015), R=0.14, s=(0.88, 1.0, 1.0)),
+        dict(p=(0, 2.235, 0.03), R=0.105, s=(0.85, 0.92, 0.9)),
+        dict(p=(0, 2.172, 0.045), R=0.08, s=(1.0, 0.62, 0.9)),
+        dict(p=(0, 2.138, 0.09), R=0.029),
+        *[dict(p=(s * 0.068, 2.255, 0.088), R=0.034) for s in (-1, 1)],
+        *[dict(p=(s * 0.043, 2.31, 0.114), R=0.021, s=(1.4, 0.5, 0.8)) for s in (-1, 1)],
+        *seg((0, 2.3, 0.124), (0, 2.262, 0.138), 0.011, 0.013),
+        dict(p=(0, 2.254, 0.141), R=0.015),
+        *[dict(p=(s * 0.014, 2.248, 0.133), R=0.01) for s in (-1, 1)],
+        dict(p=(0, 2.212, 0.124), R=0.017, s=(1.5, 0.5, 0.8)),
+        dict(p=(0, 2.2, 0.119), R=0.016, s=(1.3, 0.6, 0.8)),
+        *[dict(p=(s * 0.042, 2.279, 0.121), R=0.016, neg=True) for s in (-1, 1)],
+        *[dict(p=(s * 0.042, 2.291, 0.11), R=0.019, s=(1.15, 0.55, 0.95)) for s in (-1, 1)],
+        *[dict(p=(s * 0.042, 2.264, 0.11), R=0.016, s=(1.1, 0.4, 0.9)) for s in (-1, 1)],
+        *[dict(p=(s * 0.135, 2.265, -0.01), R=0.028, s=(0.35, 1.25, 0.75)) for s in (-1, 1)],
+        dict(p=(0, 2.08, -0.01), R=0.065),
+    ], res=0.005, decimate=3800)
+    parts.append((head, ['head', 'neck']))
 
     for side, s in (('L', -1), ('R', 1)):
-        sh = empty('shoulder' + side, (s * 0.27, 1.88, 0), body)
-        T.append(blob('sleeve' + side, seg((s * 0.29, 1.86, 0), (s * 0.33, 1.52, 0.0), 0.075, 0.065), res=0.012, parent=sh, decimate=500))
-        S.append(blob('forearm' + side, seg((s * 0.335, 1.5, 0.0), (s * 0.355, 1.22, 0.03), 0.052, 0.042), res=0.01, parent=sh, decimate=400))
-        L.append(blob('glove' + side, [*seg((s * 0.355, 1.28, 0.025), (s * 0.36, 1.16, 0.035), 0.05, 0.048),
-                                        dict(p=(s * 0.36, 1.07, 0.04), R=0.045, s=(0.7, 1.2, 1.05))], res=0.008, parent=sh, decimate=400))
-        hip = empty('hip' + side, (s * 0.11, 1.15, 0), body)
-        TR.append(blob('leg' + side, [*seg((s * 0.11, 1.12, 0), (s * 0.12, 0.6, 0.01), 0.085, 0.062)], res=0.012, parent=hip, decimate=600))
-        L.append(blob('boot' + side, [*seg((s * 0.12, 0.62, 0.01), (s * 0.12, 0.1, 0.0), 0.068, 0.06),
-                                       dict(p=(s * 0.12, 0.055, 0.06), R=0.06, s=(0.9, 0.6, 1.75))], res=0.01, parent=hip, decimate=600))
-        if side == 'R':
-            empty('carry', (s * 0.36, 1.02, 0.16), sh)
-            empty('sword-slot', (s * 0.36, 1.06, 0.06), sh)
+        armm = blob('arm' + side, [
+            *seg((s * 0.205, 1.8, -0.01), (s * 0.27, 1.5, 0.0), 0.068, 0.054),
+            dict(p=(s * 0.275, 1.48, 0.0), R=0.049),
+            *seg((s * 0.277, 1.46, 0.005), (s * 0.29, 1.22, 0.03), 0.052, 0.037),
+            dict(p=(s * 0.295, 1.13, 0.04), R=0.04, s=(0.55, 1.1, 1.0)),
+            dict(p=(s * 0.296, 1.065, 0.045), R=0.032, s=(0.5, 1.2, 0.95)),
+            *seg((s * 0.282, 1.15, 0.065), (s * 0.28, 1.1, 0.085), 0.016, 0.014),
+        ], res=0.008, decimate=1300)
+        parts.append((armm, ['chest', 'upArm' + side, 'foreArm' + side, 'hand' + side]))
+        leg = blob('leg' + side, [
+            *seg((s * 0.1, 1.12, 0.0), (s * 0.11, 0.65, 0.01), 0.1, 0.072),
+            dict(p=(s * 0.11, 0.62, 0.025), R=0.064),
+            dict(p=(s * 0.11, 0.45, -0.025), R=0.064),
+            *seg((s * 0.11, 0.6, 0.015), (s * 0.115, 0.15, 0.0), 0.064, 0.05),
+            dict(p=(s * 0.115, 0.06, 0.05), R=0.056, s=(0.85, 0.62, 1.9)),
+            dict(p=(s * 0.115, 0.54, 0.0), R=0.064, s=(1, 0.35, 1)),
+        ], res=0.01, decimate=1400)
+        parts.append((leg, ['thigh' + side, 'shin' + side, 'foot' + side]))
 
-    assign(S, m_skin(skin_c))
-    assign(T, m_cloth(tunic, tunic_d, weave=220, name='tunic'))
-    assign(TR, m_cloth(trousers, '#2E251E', weave=260, name='trousers'))
-    assign(L, m_leather(leather))
-    assign(H, m_hair(hair_c, '#7A4A2A'))
-    assign(C, m_cloth(cloak, '#6E1C1A', weave=180, name='cloak'))
-    assign([e for e in eyes if e.name.startswith('eyewhite')], flat_material('eye-white', hexcol('#E8E4DC'), rough=0.15))
-    assign([e for e in eyes if e.name.startswith('iris')], flat_material('iris', hexcol('#1E2A36'), rough=0.1))
-    allm = S + T + TR + L + H + C
-    print('hero faces', stats(allm + eyes))
-    bake_model('hero', allm, 1024)
+    body_objs = [p for p, _ in parts]
+    # hair: a cap plus swept locks
+    hair = [blob('haircap', [dict(p=(0, 2.36, -0.045), R=0.15, s=(0.98, 0.78, 1.04)),
+                             dict(p=(0, 2.28, -0.085), R=0.135, s=(0.95, 0.85, 0.8))], res=0.007, decimate=1200)]
+    c = Vector((0, 2.33, -0.03))
+
+    def d(phi, th):
+        phi, th = math.radians(phi), math.radians(th)
+        return Vector((math.sin(th) * math.cos(phi), math.sin(phi), math.cos(th) * math.cos(phi)))
+    k = 0
+    for phi in (74, 58, 42, 26):
+        for th in range(-180, 180, 30 if phi > 70 else 20):
+            if phi < 70 and -62 < th < 62:
+                continue
+            th += (k % 3) * 6
+            a = c + d(phi, th) * 0.15
+            m = c + d(phi - 16, th + 5) * 0.162
+            t = c + d(phi - 32, th + 9) * 0.162
+            hair.append(tube(f'lock{k}', [tuple(a), tuple(m), tuple(t)], [0.022, 0.018, 0.003], None, sides=6))
+            k += 1
+    for th in (-50, -30, -10, 10, 30):
+        a = c + d(80, th * 0.3) * 0.15
+        m = c + d(58, th) * 0.163
+        t = c + d(42, th + 22) * 0.16
+        hair.append(tube(f'fringe{k}', [tuple(a), tuple(m), tuple(t)], [0.024, 0.019, 0.003], None, sides=6))
+        k += 1
+    for s in (-1, 1):
+        hair.append(tube(f'brow{s}', [(s * 0.02, 2.314, 0.134), (s * 0.046, 2.321, 0.132), (s * 0.072, 2.315, 0.12)], [0.007, 0.007, 0.004], None, sides=6))
+
+    # Lower the head a little and scale it up slightly (a shorter neck reads better from the game camera).
+    from mathutils import Matrix
+    piv = P(0, 2.02, 0)
+    xf = Matrix.Translation(piv + Vector((0, 0, -0.06))) @ Matrix.Scale(1.08, 4) @ Matrix.Translation(-piv)
+    for o in [head] + hair:
+        o.data.transform(xf)
+    HEAD_XF[0] = xf
+
+    belt = []
+    bpy.ops.mesh.primitive_torus_add(major_radius=0.2, minor_radius=0.022, major_segments=40, minor_segments=8, location=P(0, 1.2, 0.0))
+    bt = bpy.context.active_object
+    bt.name = 'belt'
+    bt.scale = (1.1, 0.8, 0.9)
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    belt.append(bt)
+    belt.append(blob('pouch', [dict(p=(-0.17, 1.13, 0.12), R=0.045, s=(0.8, 1.1, 0.7))], res=0.008, decimate=200))
+    buckle = blob('buckle', [dict(p=(0, 1.2, 0.18), R=0.026, s=(1.2, 1, 0.45))], res=0.006, decimate=150)
+    cloak_outline = [(-0.14, 1.86, 0.09), (-0.22, 1.9, -0.06), (-0.2, 1.93, -0.18), (0, 1.95, -0.21), (0.2, 1.93, -0.18), (0.22, 1.9, -0.06), (0.14, 1.86, 0.09), (0.34, 1.0, -0.38), (0.1, 0.95, -0.42),
+                     (-0.1, 0.95, -0.42), (-0.34, 1.0, -0.38)]
+    cloak = sheet('cloak', cloak_outline, None, thick=0.018, sag=0.03, cuts=6)
+    collar = blob('clasps', [dict(p=(s * 0.14, 1.86, 0.09), R=0.026, s=(1, 1, 0.5)) for s in (-1, 1)], res=0.006, decimate=200)
+
+    eyes = []
+    for s in (-1, 1):
+        eyes.append(ico('eyewhite', (s * 0.042, 2.278, 0.101), 0.02, None, sub=3))
+        eyes.append(ico('iris', (s * 0.042, 2.278, 0.1155), 0.012, None, sub=2, scale=(1, 1, 0.45)))
+        eyes.append(ico('pupil', (s * 0.042, 2.278, 0.1195), 0.0058, None, sub=1, scale=(1, 1, 0.45)))
+
+    for e in eyes:
+        e.data.transform(HEAD_XF[0])
+    assign(body_objs, m_hero_body())
+    assign(hair, m_hair('#4A2E1C', '#7A4A2A'))
+    assign(belt, m_leather('#4E3020'))
+    assign([buckle], m_metal('#C9A44A'))
+    assign([cloak], m_cloth('#A3302A', '#6E1C1A', weave=180, name='cloak'))
+    assign([collar], m_metal('#C9A44A'))
+    assign([e for e in eyes if e.name.startswith('eyewhite')], flat_material('eye-white', hexcol('#E6E1D8'), rough=0.1))
+    assign([e for e in eyes if e.name.startswith('iris')], flat_material('iris', hexcol('#4A6A3A'), rough=0.1))
+    assign([e for e in eyes if e.name.startswith('pupil')], flat_material('pupil', hexcol('#0A0806'), rough=0.05))
+    baked = body_objs + hair + belt + [buckle, cloak, collar]
+    print('hero faces', stats(baked + eyes))
+    bake_model('hero', baked, 1024, uv_weights={head: 3.0, **{h: 1.5 for h in hair}})
+
+    for o, allowed in parts:
+        skin(o, rig, allowed)
+    for o in hair + [head]:
+        skin(o, rig, ['head', 'neck'] if o is head else ['head'])
+    for o in belt + [buckle]:
+        skin(o, rig, ['hips'])
+    skin(cloak, rig, ['chest', 'cape1', 'cape2'], power=4)
+    skin(collar, rig, ['chest'])
+    bind(baked, rig, 'herobody')
+    for e in eyes:
+        bone_parent(e, rig, 'head')
+    for name, pt in (('carry', (0.297, 1.0, 0.16)), ('sword-slot', (0.297, 1.04, 0.06))):
+        bone_parent(empty(name, pt), rig, 'handR')
     export_model('hero', root)
 
 
@@ -597,58 +770,96 @@ def build_hero():
 def m_karl():
     def build(n, b):
         o = _obj(n)
-        tub = n('TexVoronoi', Vector=o, Scale=55)
-        bands = n('TexWave', _wave_type='BANDS', _bands_direction='Y', Vector=o, Scale=3.0, Distortion=4.0, Detail=3)
-        spots = n('TexNoise', Vector=o, Scale=5, Detail=3)
-        c = mix(n, hexcol('#D8E6C2'), hexcol('#A9C68E'), _map(n, bands.outputs['Fac'], 0.3, 0.7))
-        c = mix(n, c, hexcol('#F2F0D8'), _down(n))
-        c = mix(n, c, (0.75, 0.75, 0.75, 1), _map(n, spots.outputs['Fac'], 0.55, 0.65, 0, 1), 'MULTIPLY')
-        c = mix(n, c, (0.7, 0.7, 0.7, 1), _map(n, tub.outputs['Distance'], 0.3, 0.0, 0, 0.6), 'MULTIPLY')
+        tub = n('TexVoronoi', Vector=o, Scale=90)
+        big = n('TexVoronoi', Vector=o, Scale=22)
+        bands = n('TexWave', _wave_type='BANDS', _bands_direction='Y', Vector=o, Scale=4.0, Distortion=5.0, Detail=3)
+        spots = n('TexNoise', Vector=o, Scale=6, Detail=4)
+        sep = _sep(n)
+        stripe = _math(n, 'MULTIPLY', _map(n, sep.outputs['Z'], 0.66, 0.7), _math(n, 'SUBTRACT', 1.0, _map(n, sep.outputs['Z'], 0.74, 0.78)))
+        c = mix(n, hexcol('#DDE8C8'), hexcol('#A8C48A'), _map(n, bands.outputs['Fac'], 0.3, 0.7))
+        c = mix(n, c, hexcol('#F4F1DC'), _math(n, 'ADD', _down(n), _math(n, 'MULTIPLY', stripe, 0.8), clamp=True))
+        c = mix(n, c, (0.72, 0.74, 0.7, 1), _map(n, spots.outputs['Fac'], 0.55, 0.65, 0, 1), 'MULTIPLY')
+        c = mix(n, c, (0.75, 0.75, 0.75, 1), _map(n, tub.outputs['Distance'], 0.35, 0.0, 0, 0.5), 'MULTIPLY')
+        c = mix(n, c, (0.85, 0.85, 0.85, 1), _map(n, big.outputs['Distance'], 0.0, 0.3, 0.6, 0), 'MULTIPLY')
         n.set(b.inputs['Base Color'], c)
-        n.set(b.inputs['Roughness'], 0.5)
-        n.set(b.inputs['Normal'], bump(n, _map(n, tub.outputs['Distance'], 0, 0.5, 1, 0), 0.6, 0.015))
+        n.set(b.inputs['Roughness'], 0.45)
+        h = _math(n, 'ADD', _map(n, tub.outputs['Distance'], 0, 0.5, 1, 0), _math(n, 'MULTIPLY', _map(n, big.outputs['Distance'], 0, 0.5, 1, 0), 0.6))
+        n.set(b.inputs['Normal'], bump(n, h, 0.55, 0.012))
     return proc_material('karlskin', build)
 
 
+def _karl_tail_points():
+    pts = []
+    for i in range(30):
+        t = i / 29
+        a = t * math.pi * 3.0
+        r = 0.42 * (1 - t * 0.78)
+        pts.append((0, 0.42 + math.cos(a) * r * 0.9 + (1 - t) * 0.18, -0.92 - math.sin(a) * r * 0.9 + t * 0.2 - (1 - t) * 0.1))
+    pts[0] = (0, 0.78, -0.5)
+    pts[1] = (0, 0.76, -0.62)
+    return pts
+
+
 def build_karl():
+    """Karl the Kameleon, skinned: one body with turret eyes, grasping feet and a curling tail."""
     reset()
     root = empty('karl')
-    body = empty('kbody', (0, 0, 0), root)
-    K = []
-    K.append(blob('kb', [
-        dict(p=(0, 0.78, -0.05), R=0.42, s=(0.62, 1.0, 1.35)),
-        dict(p=(0, 0.92, 0.4), R=0.3, s=(0.65, 1.0, 1.0)),
-        *[dict(p=(0, 1.2 - abs(z) * 0.25, z), R=0.09, s=(0.4, 1.4, 1.0)) for z in (-0.4, -0.15, 0.1, 0.35)],
-    ], res=0.025, parent=body, decimate=2200))
-    K.append(blob('khead', [
-        dict(p=(0, 0.98, 0.72), R=0.28, s=(0.75, 0.95, 1.1)),
-        dict(p=(0, 0.88, 0.98), R=0.15, s=(0.8, 0.8, 1.2)),
-        dict(p=(0, 1.25, 0.58), R=0.17, s=(0.35, 1.0, 1.3)),
-        dict(p=(0, 0.8, 0.75), R=0.15, s=(0.7, 0.8, 1.2)),
-    ], res=0.02, parent=body, decimate=1500))
-    eyes = []
+    tp = _karl_tail_points()
+    bones = [('kspine', (0, 0.8, -0.5), (0, 0.86, 0.38), None),
+             ('khead', (0, 0.88, 0.4), (0, 0.92, 1.02), 'kspine')]
     for side, s in (('L', -1), ('R', 1)):
-        e = empty('keye' + side, (s * 0.2, 1.02, 0.84), body)
-        K.append(blob('kturret' + side, [dict(p=(s * 0.2, 1.02, 0.84), R=0.12)], res=0.012, parent=e, decimate=400))
-        eyes.append(ico('kpupil' + side, (s * 0.31, 1.03, 0.87), 0.04, e, sub=2))
-    for i, (x, z) in enumerate([(-1, 0.45), (1, 0.45), (-1, -0.4), (1, -0.4)]):
-        leg = empty(f'kleg{i}', (x * 0.18, 0.7, z), body)
-        K.append(blob(f'klegm{i}', [*seg((x * 0.2, 0.68, z), (x * 0.36, 0.42, z + 0.08), 0.08, 0.06),
-                                    *seg((x * 0.36, 0.42, z + 0.08), (x * 0.3, 0.06, z + 0.12), 0.06, 0.045),
-                                    dict(p=(x * 0.3, 0.04, z + 0.16), R=0.06, s=(1.4, 0.5, 1.0))], res=0.015, parent=leg, decimate=400))
-    tail = empty('ktail', (0, 0.7, -0.55), body)
-    pts = []
-    for i in range(26):
-        t = i / 25
-        a = t * math.pi * 3.2
-        r = 0.42 * (1 - t * 0.8)
-        pts.append((0, 0.42 + math.cos(a) * r * 0.9 + (1 - t) * 0.15, -0.95 - math.sin(a) * r * 0.9 + t * 0.2 - (1 - t) * 0.1))
-    pts[0] = (0, 0.72, -0.55)
-    K.append(tube('ktailm', pts, [0.13 * (1 - i / 26) + 0.02 for i in range(26)], tail, sides=10))
-    assign(K, m_karl())
-    assign(eyes, flat_material('kpupil', hexcol('#1E1A16'), rough=0.1))
-    print('karl faces', stats(K + eyes))
-    bake_model('karl', K, 512)
+        bones.append(('keye' + side, (s * 0.16, 1.0, 0.78), (s * 0.3, 1.01, 0.82), 'khead'))
+    legs = [(-1, 0.32), (1, 0.32), (-1, -0.36), (1, -0.36)]
+    for i, (x, z) in enumerate(legs):
+        bones.append((f'kleg{i}', (x * 0.14, 0.72, z), (x * 0.34, 0.42, z + 0.06), 'kspine'))
+        bones.append((f'kfoot{i}', (x * 0.34, 0.42, z + 0.06), (x * 0.3, 0.06, z + 0.1), f'kleg{i}'))
+    ti = [0, 5, 10, 16, 24]
+    for k in range(4):
+        bones.append((f'ktail{k}', tp[ti[k]], tp[ti[k + 1]], 'kspine' if k == 0 else f'ktail{k - 1}'))
+    rig = make_rig('karlrig', bones, root)
+    parts = []
+    body = blob('kb', [
+        dict(p=(0, 0.8, -0.1), R=0.4, s=(0.6, 1.0, 1.3)),
+        dict(p=(0, 0.88, 0.32), R=0.3, s=(0.62, 1.0, 1.0)),
+        dict(p=(0, 0.72, -0.42), R=0.24, s=(0.6, 0.95, 1.0)),
+        *[dict(p=(0, 1.17 - abs(z + 0.05) * 0.28, z), R=0.045, s=(0.6, 1.2, 0.8)) for z in (-0.45, -0.3, -0.15, 0.0, 0.15, 0.3)],
+        dict(p=(0, 0.98, 0.72), R=0.26, s=(0.72, 0.95, 1.1)),
+        dict(p=(0, 0.88, 0.97), R=0.13, s=(0.75, 0.75, 1.2)),
+        dict(p=(0, 1.22, 0.55), R=0.16, s=(0.3, 1.0, 1.35)),
+        dict(p=(0, 0.79, 0.76), R=0.14, s=(0.7, 0.7, 1.1)),
+        *seg((-0.1, 0.875, 0.8), (0, 0.86, 1.07), 0.012, 0.012, neg=True),
+        *seg((0.1, 0.875, 0.8), (0, 0.86, 1.07), 0.012, 0.012, neg=True),
+        *[dict(p=(s * 0.05, 0.92, 1.1), R=0.012, neg=True) for s in (-1, 1)],
+    ], res=0.018, decimate=4000)
+    parts.append((body, ['kspine', 'khead']))
+    turrets, pupils = [], []
+    for side, s in (('L', -1), ('R', 1)):
+        tu = blob('kturret' + side, [dict(p=(s * 0.2, 1.0, 0.79), R=0.11, s=(1.0, 1.0, 1.0)),
+                                     dict(p=(s * 0.27, 1.005, 0.81), R=0.07)], res=0.01, decimate=600)
+        parts.append((tu, ['keye' + side]))
+        turrets.append(tu)
+        pupils.append((ico('kpupil' + side, (s * 0.336, 1.006, 0.826), 0.026, None, sub=2, scale=(0.5, 1, 1)), 'keye' + side))
+    for i, (x, z) in enumerate(legs):
+        f = (x * 0.31, 0.05, z + 0.1)
+        leg = blob(f'kleg{i}m', [*seg((x * 0.12, 0.74, z), (x * 0.34, 0.43, z + 0.06), 0.075, 0.055),
+                                 *seg((x * 0.34, 0.43, z + 0.06), (x * 0.31, 0.08, z + 0.1), 0.05, 0.04),
+                                 *seg(f, (f[0] + x * 0.05, 0.03, f[2] + 0.08), 0.032, 0.024),
+                                 *seg(f, (f[0] - x * 0.05, 0.03, f[2] - 0.04), 0.03, 0.022)], res=0.012, decimate=700)
+        parts.append((leg, ['kspine', f'kleg{i}', f'kfoot{i}']))
+    tail = tube('ktailm', tp, [0.13 * (1 - i / 30) + 0.018 for i in range(30)], None, sides=10)
+    parts.append((tail, ['kspine', 'ktail0', 'ktail1', 'ktail2', 'ktail3']))
+    objs = [p for p, _ in parts]
+    assign(objs, m_karl())
+    pm = flat_material('kpupil', hexcol('#16120E'), rough=0.05)
+    for pu, _ in pupils:
+        assign([pu], pm)
+    print('karl faces', stats(objs + [p for p, _ in pupils]))
+    bake_model('karl', objs, 1024, uv_weights={body: 1.4})
+    for o, allowed in parts:
+        skin(o, rig, allowed, power=5)
+    bind(objs, rig, 'karlbody')
+    for pu, bone in pupils:
+        bone_parent(pu, rig, bone)
     export_model('karl', root)
 
 
