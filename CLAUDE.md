@@ -49,7 +49,9 @@ There is no linter configured.
   metaballs/curves, procedural materials are baked (colour x AO, normal, roughness) and exported as GLB to `public/models/`;
   seamless tiling textures go to `public/textures/`. The sky HDR becomes `public/textures/sky.env` via
   `NODE_PATH=$(npm root -g) node tools/make-env.mjs`. Dragons share one model; `dragon_<id>.jpg` swaps the colour.
-  The glTF import mirrors X, so `models.js` negates Y/Z pivot rotations.
+  The glTF import mirrors X, so `models.js` negates Y/Z pivot rotations. The hero, Karl and the Sorcerer are skinned
+  (one mesh on an armature, weights from bone distance); `models.js` poses their joints with `pose(joint, x, y, z)`,
+  which converts turns about the character's own axes into each joint's rest frame. Dragons still use rigid pivots.
 - `src/text.json` – placeholder for future localisation; player-facing text currently lives in `src/main.js`.
 - `src/style.css` – imported from `main.js`.
 

@@ -255,13 +255,48 @@ export function animateKarl(m, karl, time, visibility) {
 }
 
 // The Shadow Sorcerer: a hooded figure in dark robes with glowing eyes and a staff.
+const SORC_JOINTS = ['sroot', 'sspine', 'schest', 'shead', 'shem0', 'shem1',
+  ...['L', 'R'].flatMap(s => ['sUpArm', 'sForeArm', 'sHand'].map(b => b + s))];
 export function makeSorcerer(kit, models) {
-  const { root, nodes, meshes } = instance(kit, models.sorcerer, 'sorcerer');
-  const body = pivot(nodes.sbody);
+  const { root, nodes, meshes } = instance(kit, models.sorcerer, 'sorcerer', { cloneMaterials: true });
   const orb = meshes.find(m => m.name.startsWith('orb'));
+  const eyes = meshes.filter(m => m.name.startsWith('seye')).map(m => m.material);
   const shield = kit.ball('shield', 5, root, 0, 2, 0, '#8E6BFF', { cast: false, seg: 24 });
   shield.material = kit.mat('#8E6BFF', 0.6, 0.25); shield.isPickable = false;
-  return { root, body, staff: pivot(nodes.staff), orb, shield };
+  return { root, body: pivot(nodes.sbody), staff: nodes.staff, orb, eyes, shield, j: rig(nodes, 'sorcerer', SORC_JOINTS) };
+}
+
+// s: { time, cast (0..1, 1 = just threw an orb), done (defeated), aware (hero in the hall) }
+export function animateSorcerer(m, s) {
+  const j = m.j, t = s.time;
+  if (s.done) {
+    // Slumped and powerless: head bowed, arms hanging, staff drooping.
+    pose(j.sroot, 0); pose(j.sspine, 0.12); pose(j.schest, 0.08); pose(j.shead, 0.45);
+    pose(j.sUpArmL, 0.2, 0, 0.05); pose(j.sForeArmL, 0.15); pose(j.sHandL, 0.3);
+    pose(j.sUpArmR, 0.15, 0, -0.02); pose(j.sForeArmR, 0.2); pose(j.sHandR, -0.15);
+    pose(j.shem0, -0.15); pose(j.shem1, -0.1);
+    for (const e of m.eyes) e.emissiveIntensity = 0.15;
+    return;
+  }
+  const c = s.cast, sway = Math.sin(t * 1.5);
+  // Breathing, a slow menacing sway, the hood tilting to watch the hero.
+  pose(j.sroot, 0, Math.sin(t * 0.7) * 0.05, sway * 0.03);
+  pose(j.sspine, -0.04 - c * 0.15, -c * 0.25, 0);
+  pose(j.schest, Math.sin(t * 2) * 0.03 - c * 0.1, -c * 0.15, 0);
+  pose(j.shead, (s.aware ? 0.12 : -0.05) + Math.sin(t * 0.9) * 0.05, Math.sin(t * 0.5) * 0.15, Math.sin(t * 0.8) * 0.05);
+  // The smoky hem trails and ripples as he hovers.
+  pose(j.shem0, 0.06 + Math.sin(t * 1.5 + 0.5) * 0.05, 0, Math.sin(t * 1.1) * 0.05);
+  pose(j.shem1, 0.08 + Math.sin(t * 1.5 + 1.2) * 0.09, Math.sin(t * 0.8) * 0.06, Math.sin(t * 1.3 + 1) * 0.08);
+  // Left hand: claws the air while idle, thrusts forward when an orb flies.
+  const reach = Math.max(c, s.aware ? 0.15 : 0);
+  pose(j.sUpArmL, -0.2 - reach * 1.1 + Math.sin(t * 1.2) * 0.05, -reach * 0.3, -0.1 - reach * 0.25);
+  pose(j.sForeArmL, -0.2 + reach * 0.3, 0, 0);
+  pose(j.sHandL, -0.3 * reach + Math.sin(t * 3) * 0.1 * (1 - c), 0, 0);
+  // Right hand raises the staff a little with each cast.
+  pose(j.sUpArmR, -0.1 - c * 0.35 + Math.sin(t * 1.5 + 1) * 0.04, 0, 0.05);
+  pose(j.sForeArmR, -0.1 - c * 0.3, 0, 0);
+  pose(j.sHandR, 0, 0, 0);
+  for (const e of m.eyes) e.emissiveIntensity = 1 + c * 1.5 + Math.sin(t * 4) * 0.2;
 }
 
 // Scenery props: a fresh copy of a tree or rock (geometry and textures are shared).

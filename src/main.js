@@ -12,7 +12,7 @@ import { moveCircle } from './physics.mjs';
 import { DRAGONS, newDragon, stepDragon, hitDragon, KARL, stepKarl } from './ai.mjs';
 import { MIRRORS, startingMirrors, traceBeam, toggleMirror, RUNES, leverOrder, pullLever } from './puzzles.mjs';
 import { endingEligibility, mayEarnTrust, inventoryConsistent, currentObjective, ENDINGS } from './rules.mjs';
-import { loadModels, makeKit, worldUV, makeHero, animateHero, makeDragon, animateDragon, makeKarl, animateKarl, makeSorcerer, makeProp } from './models.js';
+import { loadModels, makeKit, worldUV, makeHero, animateHero, makeDragon, animateDragon, makeKarl, animateKarl, makeSorcerer, animateSorcerer, makeProp } from './models.js';
 
 /* The Three Dragons: an original 3D adventure. Models and textures are built in Blender (tools/blender).
    Pure rules live in world/physics/ai/puzzles/rules (.mjs, unit-tested). This file renders and runs them. */
@@ -748,7 +748,7 @@ function updateBeam() {
 
 // ---------- Boss & escape ----------
 const orbs = [], debris = [];
-let orbTimer = 2, collapseT = 0, debrisTimer = 0, shake = 0;
+let orbTimer = 2, collapseT = 0, debrisTimer = 0, shake = 0, castT = 0;
 function bossActive() { return roomAt(state.hero.x, state.hero.z) === 19 && flag('SEAL1') && flag('SEAL2') && !flag('BOSS_DONE'); }
 function breakPylon(i) {
   state.pylons[i] = true; solidsVersion++; sfx('break'); shake = 0.3; state.score += 50;
@@ -762,8 +762,17 @@ function updateBoss(dt) {
   const s = sorcerer;
   s.shield.setEnabled(!(flag('SEAL1') && flag('SEAL2')));
   s.root.position.y = flag('BOSS_DONE') ? 0 : 0.4 + Math.sin(gameTime * 1.5) * 0.3;
-  s.body.rotation.x = flag('BOSS_DONE') ? 0.5 : 0;
-  s.orb.material = kit.mat('#C77DFF', flag('BOSS_DONE') ? 0.1 : 1);
+  const done = flag('BOSS_DONE'), inHall = roomAt(state.hero.x, state.hero.z) === 19;
+  s.body.rotation.x = done ? 0.2 : 0;
+  s.orb.material = kit.mat('#C77DFF', done ? 0.1 : 1);
+  castT = Math.max(0, castT - dt * 1.6);
+  if (inHall && !done) {
+    // Turn to face the hero.
+    const want = Math.atan2(state.hero.x - SORCERER_POINT.x, state.hero.z - SORCERER_POINT.z);
+    let d = want - s.root.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d));
+    s.root.rotation.y += d * Math.min(1, dt * 3);
+  }
+  animateSorcerer(s, { time: gameTime, cast: castT, done, aware: inHall });
   pylonMeshes.forEach((m, i) => { m.setEnabled(!state.pylons[i]); m.rotation.y = gameTime; });
   if (bossActive() && !state.ending) {
     danger = 1; orbTimer -= dt;
@@ -771,7 +780,7 @@ function updateBoss(dt) {
       orbTimer = 1.5 + Math.random() * 0.6;
       const p = state.hero, a = Math.atan2(p.x - SORCERER_POINT.x, p.z - SORCERER_POINT.z);
       const mesh = kit.ball('orb', 0.7, null, SORCERER_POINT.x, 2, SORCERER_POINT.z, '#C77DFF', { glow: 1, cast: false });
-      orbs.push({ x: SORCERER_POINT.x, z: SORCERER_POINT.z, vx: Math.sin(a) * 8, vz: Math.cos(a) * 8, life: 4, mesh }); sfx('zap');
+      orbs.push({ x: SORCERER_POINT.x, z: SORCERER_POINT.z, vx: Math.sin(a) * 8, vz: Math.cos(a) * 8, life: 4, mesh }); sfx('zap'); castT = 1;
     }
   }
   for (let i = orbs.length - 1; i >= 0; i--) {

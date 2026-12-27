@@ -868,54 +868,169 @@ def build_karl():
 # =====================================================================
 
 def m_robe():
+    """Deep violet robe with vertical folds, an embroidered hem band and a gold stripe down the front."""
     def build(n, b):
         o = _obj(n)
-        sep = n('SeparateXYZ', Vector=o)
-        st = n('Mapping', Vector=o, Scale=(3.0, 3.0, 0.5))
-        folds = n('TexNoise', Vector=st.outputs[0], Scale=2.5, Detail=3, Distortion=0.6)
-        trim = _map(n, sep.outputs['Z'], 0.42, 0.32)
-        c = mix(n, hexcol('#3A2A55'), hexcol('#140D20'), _map(n, folds.outputs['Fac'], 0.3, 0.7))
-        c = mix(n, c, hexcol('#8D62C9'), trim)
+        sep = _sep(n)
+        Z, ax = sep.outputs['Z'], _math(n, 'ABSOLUTE', sep.outputs['X'])
+        st = n('Mapping', Vector=o, Scale=(4.0, 4.0, 0.6))
+        folds = n('TexNoise', Vector=st.outputs[0], Scale=2.2, Detail=4, Distortion=0.7)
+        velvet = n('TexNoise', Vector=o, Scale=140, Detail=2)
+        runes = n('TexWave', _wave_type='RINGS', Vector=o, Scale=9, Distortion=6, Detail=2)
+        front = _math(n, 'MULTIPLY', _map(n, sep.outputs['Y'], -0.1, -0.3), _math(n, 'SUBTRACT', 1.0, _step(n, ax, 0.03, 0.006)))
+        front = _math(n, 'MULTIPLY', front, _math(n, 'SUBTRACT', 1.0, _step(n, Z, 2.3, 0.01)))
+        hem = _math(n, 'MULTIPLY', _step(n, Z, 0.42, 0.01), _math(n, 'SUBTRACT', 1.0, _step(n, Z, 0.6, 0.01)))
+        gold = _math(n, 'ADD', front, _math(n, 'MULTIPLY', hem, _map(n, runes.outputs['Fac'], 0.45, 0.55)), clamp=True)
+        edge = _math(n, 'ADD', _math(n, 'MULTIPLY', _step(n, Z, 0.4, 0.006), _math(n, 'SUBTRACT', 1.0, _step(n, Z, 0.43, 0.006))),
+                     _math(n, 'MULTIPLY', _step(n, Z, 0.59, 0.006), _math(n, 'SUBTRACT', 1.0, _step(n, Z, 0.62, 0.006))))
+        gold = _math(n, 'ADD', gold, edge, clamp=True)
+        c = mix(n, hexcol('#3B2358'), hexcol('#140A22'), _map(n, folds.outputs['Fac'], 0.32, 0.68))
+        c = mix(n, c, (0.85, 0.85, 0.9, 1), _map(n, velvet.outputs['Fac'], 0.3, 0.7, 0, 0.5), 'MULTIPLY')
+        c = mix(n, c, hexcol('#0A0610'), _map(n, Z, 0.35, -0.3))
+        c = mix(n, c, hexcol('#B8903E'), gold)
         n.set(b.inputs['Base Color'], c)
-        n.set(b.inputs['Roughness'], 0.8)
-        n.set(b.inputs['Normal'], bump(n, folds.outputs['Fac'], 0.8, 0.05))
+        n.set(b.inputs['Roughness'], _map(n, gold, 0, 1, 0.8, 0.35))
+        n.set(b.inputs['Normal'], bump(n, _math(n, 'ADD', _math(n, 'MULTIPLY', folds.outputs['Fac'], 3.0), _math(n, 'MULTIPLY', gold, 0.4)), 0.6, 0.03))
     return proc_material('robe', build)
 
 
+def m_iron(col='#3E3850'):
+    def build(n, b):
+        o = _obj(n)
+        g = n('TexNoise', Vector=o, Scale=25, Detail=8)
+        pits = n('TexVoronoi', Vector=o, Scale=70)
+        c = mix(n, hexcol(col), (0.55, 0.55, 0.6, 1), g.outputs['Fac'], 'MULTIPLY')
+        c = mix(n, c, hexcol('#8A7AA8'), _math(n, 'MULTIPLY', _up(n), 0.35))
+        n.set(b.inputs['Base Color'], c)
+        n.set(b.inputs['Roughness'], _map(n, g.outputs['Fac'], 0.3, 0.7, 0.3, 0.55))
+        n.set(b.inputs['Normal'], bump(n, _math(n, 'ADD', g.outputs['Fac'], _map(n, pits.outputs['Distance'], 0, 0.3, -0.5, 0)), 0.3, 0.01))
+    return proc_material('iron', build)
+
+
+SORC_BONES = [
+    ('sroot', (0, 1.5, 0), (0, 1.9, 0), None),
+    ('sspine', (0, 1.9, 0), (0, 2.3, 0), 'sroot'),
+    ('schest', (0, 2.3, 0), (0, 2.6, 0), 'sspine'),
+    ('shead', (0, 2.6, 0), (0, 3.25, 0), 'schest'),
+    ('shem0', (0, 1.5, 0), (0, 0.8, 0), 'sroot'),
+    ('shem1', (0, 0.8, 0), (0, -0.3, 0), 'shem0'),
+]
+for _side, _s in (('L', -1), ('R', 1)):
+    SORC_BONES += [
+        ('sUpArm' + _side, (_s * 0.45, 2.38, 0), (_s * 0.66, 1.92, 0.12), 'schest'),
+        ('sForeArm' + _side, (_s * 0.66, 1.92, 0.12), (_s * 0.82, 1.54, 0.34), 'sUpArm' + _side),
+        ('sHand' + _side, (_s * 0.82, 1.54, 0.34), (_s * 0.88, 1.3, 0.44), 'sForeArm' + _side),
+    ]
+
+
 def build_sorcerer():
+    """The Shadow Sorcerer, skinned: hooded robe with a smoky tattered hem, spiked pauldrons, bony hands, a staff."""
     reset()
     root = empty('sorcerer')
     body = empty('sbody', (0, 0, 0), root)
-    Rb, Hd, W, Sk = [], [], [], []
-    Rb.append(blob('robe', [
-        *seg((0, 0.35, 0), (0, 2.1, 0), 0.95, 0.5, n=8),
-        dict(p=(0, 2.35, 0), R=0.55, s=(1.3, 0.6, 1)),
-    ], res=0.05, parent=body, decimate=3000))
-    Rb.append(blob('hood', [
-        dict(p=(0, 2.95, -0.05), R=0.55, s=(0.95, 1.05, 1.05)),
-        dict(p=(0, 3.45, -0.35), R=0.22, s=(1, 1.2, 1.4)),
-        dict(p=(0, 2.9, 0.38), R=0.4, s=(0.8, 0.95, 0.6), neg=True),
-    ], res=0.03, parent=body, decimate=2000))
-    face = ico('face', (0, 2.88, 0.12), 0.4, body, sub=3, scale=(0.85, 1, 0.6))
-    for s in (-1, 1):
-        Rb.append(blob(f'sleeve{s}', seg((s * 0.55, 2.25, 0), (s * 0.85, 1.65, 0.3), 0.22, 0.27), res=0.03, parent=body, decimate=700))
-        Sk.append(blob(f'hand{s}', [dict(p=(s * 0.92, 1.55, 0.38), R=0.12, s=(0.9, 1.2, 1))], res=0.015, parent=body, decimate=300))
-    staff = empty('staff', (1.0, 1.7, 0.4), body)
-    W.append(tube('pole', [(1.0, 0.2, 0.42), (1.0, 1.7, 0.4), (1.02, 3.1, 0.4), (0.92, 3.35, 0.4)], [0.07, 0.06, 0.055, 0.03], staff, sides=8))
-    for k in range(3):
-        a = k * math.tau / 3
-        W.append(tube(f'prong{k}', [(1.0, 3.15, 0.4), (1.0 + math.cos(a) * 0.25, 3.45, 0.4 + math.sin(a) * 0.25), (1.0 + math.cos(a) * 0.12, 3.75, 0.4 + math.sin(a) * 0.12)],
-                      [0.035, 0.025, 0.004], staff))
-    orb = ico('orb', (1.0, 3.42, 0.4), 0.2, staff, sub=3)
-    eyes = [ico('seye', (s * 0.13, 2.92, 0.4), 0.045, body, sub=2, scale=(1.3, 0.6, 0.5)) for s in (-1, 1)]
-    assign(Rb, m_robe())
-    assign(Sk, m_skin('#9E8FBF', '#6B5A8E'))
-    assign(W, m_wood('#4A3426'))
-    assign([face], flat_material('void', hexcol('#06040A'), rough=1.0))
-    assign(eyes, flat_material('seye', hexcol('#D08CFF'), rough=0.2, emit=4.0))
+    rig = make_rig('sorcrig', SORC_BONES, body)
+    rng = np.random.default_rng(7)
+    drips = []
+    for k in range(22):
+        a = k * math.tau / 22 + rng.uniform(-0.08, 0.08)
+        r0, r1 = 0.84, 0.9 + rng.uniform(0, 0.12)
+        y1 = -0.05 - rng.uniform(0, 0.32)
+        drips += seg((math.sin(a) * r0, 0.42, math.cos(a) * r0 * 0.84), (math.sin(a) * r1, y1, math.cos(a) * r1 * 0.84), 0.11, 0.025)
+    robe = blob('robe', [
+        dict(p=(0, 2.22, 0.0), R=0.33, s=(1.3, 0.95, 0.8)),
+        *seg((0, 2.1, 0), (0, 1.45, 0), 0.32, 0.4, s=(1, 1, 0.82)),
+        *seg((0, 1.45, 0), (0, 0.45, 0), 0.4, 0.84, s=(1, 1, 0.84)),
+        *[dict(p=(s * 0.38, 2.34, 0), R=0.15) for s in (-1, 1)],
+        dict(p=(0, 2.45, -0.02), R=0.14, s=(1.6, 0.6, 1.0)),
+        *drips,
+    ], res=0.022, decimate=7000)
+    hood = blob('hood', [
+        dict(p=(0, 2.86, -0.03), R=0.33, s=(0.95, 1.05, 1.1)),
+        *seg((0, 3.02, -0.12), (0, 3.32, -0.42), 0.17, 0.03),
+        dict(p=(0, 2.57, -0.04), R=0.3, s=(1.25, 0.4, 1.05)),
+        dict(p=(0, 2.83, 0.27), R=0.23, s=(0.8, 1.08, 0.8), neg=True),
+    ], res=0.016, decimate=3000)
+    parts = [(robe, ['sroot', 'sspine', 'schest', 'shem0', 'shem1']), (hood, ['shead'])]
+    sleeves, hands, mantle, spikes = [], [], [], []
+    for side, s in (('L', -1), ('R', 1)):
+        sl = blob('sleeve' + side, [
+            *seg((s * 0.43, 2.36, 0), (s * 0.66, 1.92, 0.12), 0.12, 0.12),
+            *seg((s * 0.66, 1.92, 0.12), (s * 0.8, 1.58, 0.32), 0.125, 0.22),
+            dict(p=(s * 0.83, 1.52, 0.36), R=0.15, neg=True),
+        ], res=0.016, decimate=1200)
+        parts.append((sl, ['schest', 'sUpArm' + side, 'sForeArm' + side]))
+        sleeves.append(sl)
+        hand = [dict(p=(s * 0.845, 1.45, 0.4), R=0.085, s=(0.6, 1.15, 0.8)), *seg((s * 0.79, 1.58, 0.33), (s * 0.84, 1.47, 0.4), 0.05, 0.058)]
+        fingers = []
+        if s > 0:   # right hand grips the staff
+            for k in range(4):
+                y = 1.48 - k * 0.032
+                fingers.append(tube(f'fing{side}{k}', [(0.86, y, 0.4), (0.93, y, 0.355), (0.995, y, 0.41), (0.96, y, 0.475)], [0.022, 0.02, 0.017, 0.012], None, sides=6))
+            fingers.append(tube(f'thumb{side}', [(0.85, 1.5, 0.44), (0.9, 1.52, 0.49), (0.93, 1.5, 0.5)], [0.024, 0.019, 0.012], None, sides=6))
+        else:       # left hand open, long bony fingers
+            for k in range(4):
+                dz = (k - 1.5) * 0.034
+                fingers.append(tube(f'fing{side}{k}', [(-0.85, 1.4, 0.4 + dz), (-0.88, 1.29, 0.45 + dz * 1.4), (-0.9, 1.18, 0.49 + dz * 1.7), (-0.89, 1.09, 0.52 + dz * 1.9)],
+                                    [0.021, 0.018, 0.014, 0.006], None, sides=6))
+            fingers.append(tube(f'thumb{side}', [(-0.81, 1.46, 0.45), (-0.79, 1.38, 0.52), (-0.78, 1.32, 0.55)], [0.022, 0.017, 0.007], None, sides=6))
+        hb = blob('hand' + side, hand, res=0.01, decimate=500)
+        for o in [hb] + fingers:
+            parts.append((o, ['sHand' + side] if o is not hb else ['sForeArm' + side, 'sHand' + side]))
+        hands += [hb] + fingers
+        pd = blob('pauldron' + side, [dict(p=(s * 0.46, 2.45, 0), R=0.25, s=(1.15, 0.42, 1.15)),
+                                      dict(p=(s * 0.56, 2.38, 0), R=0.2, s=(0.85, 0.4, 1.05)), dict(p=(s * 0.4, 2.5, 0), R=0.12, s=(1, 0.5, 1))], res=0.012, decimate=900)
+        parts.append((pd, ['schest']))
+        mantle.append(pd)
+        for k, (dz, h) in enumerate(((-0.12, 0.34), (0.0, 0.46), (0.12, 0.3))):
+            sp = tube(f'spike{side}{k}', [(s * 0.5, 2.55, dz), (s * 0.62, 2.55 + h * 0.6, dz - 0.04), (s * 0.7, 2.55 + h, dz - 0.1)], [0.05, 0.03, 0.002], None, sides=8)
+            parts.append((sp, ['schest']))
+            spikes.append(sp)
+    bpy.ops.mesh.primitive_torus_add(major_radius=0.45, minor_radius=0.04, major_segments=48, minor_segments=8, location=P(0, 1.62, 0.0))
+    sash = bpy.context.active_object
+    sash.name = 'sash'
+    sash.scale = (1.0, 0.86, 1.0)
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    knot = blob('knot', [dict(p=(-0.16, 1.6, 0.4), R=0.055), *seg((-0.17, 1.57, 0.42), (-0.22, 1.1, 0.55), 0.032, 0.02),
+                         *seg((-0.15, 1.57, 0.42), (-0.1, 1.18, 0.54), 0.032, 0.02)], res=0.01, decimate=400)
+    setting = blob('setting', [dict(p=(0, 2.2, 0.27), R=0.07, s=(1, 1.25, 0.4))], res=0.008, decimate=300)
+    parts += [(sash, ['sroot']), (knot, ['sroot', 'shem0']), (setting, ['schest'])]
+    # The staff: a gnarled pole with a claw of prongs holding the orb.
+    staff = empty('staff', (0.92, 1.45, 0.42), body)
+    pole_pts = [(0.92 + rng.uniform(-0.025, 0.025), y, 0.42 + rng.uniform(-0.025, 0.025)) for y in np.linspace(-0.15, 3.3, 9)]
+    W = [tube('pole', pole_pts, [0.05, 0.055, 0.05, 0.052, 0.05, 0.055, 0.06, 0.065, 0.075], None, sides=10)]
+    for k in range(4):
+        a = k * math.tau / 4 + 0.4
+        W.append(tube(f'prong{k}', [(0.92, 3.25, 0.42), (0.92 + math.cos(a) * 0.2, 3.45, 0.42 + math.sin(a) * 0.2),
+                                    (0.92 + math.cos(a) * 0.24, 3.66, 0.42 + math.sin(a) * 0.24), (0.92 + math.cos(a + 0.5) * 0.1, 3.88, 0.42 + math.sin(a + 0.5) * 0.1)],
+                      [0.04, 0.03, 0.022, 0.003], None, sides=8))
+    orb = ico('orb', (0.92, 3.64, 0.42), 0.19, None, sub=3)
+    void = ico('face', (0, 2.83, 0.05), 0.25, None, sub=3, scale=(0.85, 1.0, 0.7))
+    eyes = [ico('seye', (s * 0.08, 2.88, 0.21), 0.034, None, sub=2, scale=(1.4, 0.55, 0.5)) for s in (-1, 1)]
+    gem = ico('gem', (0, 2.2, 0.3), 0.045, None, sub=2, scale=(1, 1.3, 0.6))
+
+    assign([robe, hood] + sleeves, m_robe())
+    assign(hands, m_skin('#A89CB8', '#6B5A8E'))
+    assign(mantle, m_iron())
+    assign(spikes, m_horn('#2A2236', '#9A8AB8'))
+    assign([sash, knot], m_cloth('#7A4FB0', '#3A2258', weave=200, name='sash'))
+    assign([setting], m_iron('#B8903E'))
+    assign(W, m_wood('#3A2A20'))
+    assign([void], flat_material('void', hexcol('#040306'), rough=1.0))
+    assign(eyes, flat_material('seye', hexcol('#D08CFF'), rough=0.2, emit=6.0))
     assign([orb], flat_material('orb', hexcol('#C77DFF'), rough=0.1, emit=2.0))
-    print('sorcerer faces', stats(Rb + Sk + W + eyes + [face, orb]))
-    bake_model('sorcerer', Rb + Sk + W, 512)
+    assign([gem], flat_material('gem', hexcol('#B46CFF'), rough=0.05, emit=3.0))
+    baked = [o for o, _ in parts]
+    print('sorcerer faces', stats(baked + W + eyes + [void, orb, gem]))
+    bake_model('sorcerer', baked + W, 1024, uv_weights={hood: 1.3, **{h: 2.0 for h in hands}})
+    for o, allowed in parts:
+        skin(o, rig, allowed, power=5)
+    bind(baked, rig, 'sorcbody')
+    for o in W + [orb]:
+        set_parent(o, staff)
+    bone_parent(staff, rig, 'sHandR')
+    for o in eyes + [void]:
+        bone_parent(o, rig, 'shead')
+    bone_parent(gem, rig, 'schest')
     export_model('sorcerer', root)
 
 
