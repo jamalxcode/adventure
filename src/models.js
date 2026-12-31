@@ -175,6 +175,9 @@ export function animateHero(p, s) {
 
 // Dragons share one model; each gets its own colour atlas and glowing eyes.
 const EYE = { calm: '#FFC93C', angry: '#FF4A1C', happy: '#7CFF9A', dazed: '#B9C6FF' };
+const DRAGON_JOINTS = ['droot', 'dchest', 'dneck0', 'dneck1', 'dneck2', 'dhead', 'djaw', 'dtail0', 'dtail1', 'dtail2', 'dtail3', 'dtail4',
+  ...['L', 'R'].flatMap(s => ['dwing0', 'dwing1', 'dwf'].flatMap(b => b === 'dwf' ? [0, 1, 2, 3].map(k => b + s + k) : [b + s])),
+  ...[0, 1, 2, 3].flatMap(i => ['a', 'b', 'c', 'd'].map(n => `dleg${i}${n}`))];
 export function makeDragon(kit, models, def) {
   const { root, nodes, meshes } = instance(kit, models.dragon, def.id + '-dragon', { cloneMaterials: true });
   const skin = meshes.find(m => m.material?.name.startsWith('dragon') && !m.name.startsWith('eye'))?.material;
@@ -182,32 +185,50 @@ export function makeDragon(kit, models, def) {
   const eyeMat = new PBRMaterial(def.id + '-eye', kit.scene);
   eyeMat.albedoColor = Color3.Black(); eyeMat.roughness = 0.2;
   meshes.filter(m => m.name.startsWith('eye')).forEach(m => { m.material = eyeMat; });
+  const collar = meshes.find(m => m.name.startsWith('collar'));
   const marker = kit.cyl('marker', 0.6, 0, 0.8, root, 0, 5.2, 0, '#FFD54A', { glow: 0.8, cast: false, tess: 8 });
   marker.isPickable = false;
-  return {
-    root, def, marker, eyeMat, meshes,
-    legs: [0, 1, 2, 3].map(i => pivot(nodes['leg' + i])),
-    body: pivot(nodes.dbody), neck: pivot(nodes.neck), head: pivot(nodes.dhead), jaw: pivot(nodes.jaw),
-    wings: [['L', -1], ['R', 1]].map(([n, s]) => ({ w: pivot(nodes['wing' + n]), s })),
-    tail: [0, 1, 2, 3].map(i => pivot(nodes['tail' + i]))
-  };
+  return { root, def, marker, eyeMat, meshes, collar, body: pivot(nodes.dbody), j: rig(nodes, 'dragon', DRAGON_JOINTS) };
 }
 
 export function animateDragon(m, d, time, kit) {
-  const st = d.state, chasing = st === 'chase';
+  const j = m.j, st = d.state, chasing = st === 'chase';
   const happy = st === 'friendly', angry = ['alert', 'chase', 'windup'].includes(st);
-  const flap = Math.sin(time * (chasing ? 8 : 2.2));
-  m.wings.forEach(({ w, s }) => turn(w, 0, s * (chasing ? 0.2 : 0.55) - s * flap * (chasing ? 0.35 : 0.08), s * (chasing ? 0.35 * flap : 0.05)));
-  const walking = ['chase', 'return', 'friendly', 'idle'].includes(st) && d.moving;
-  const pace = chasing ? 9 : 6;
-  m.legs.forEach((leg, i) => turn(leg, walking ? Math.sin(time * pace + (i % 2 ? Math.PI : 0) + (i > 1 ? Math.PI : 0)) * 0.45 : 0));
-  m.tail.forEach((seg, i) => turn(seg, Math.sin(time * 1.3 - i) * 0.05, Math.sin(time * (happy ? 5 : 2.2) - i * 0.7) * (happy ? 0.35 : 0.2)));
   const wind = st === 'windup' ? Math.min(1, d.t / 0.7) : 0;
-  turn(m.neck, st === 'windup' ? -0.35 * wind : st === 'recover' ? 0.3 : Math.sin(time * 1.1) * 0.04, angry ? 0 : Math.sin(time * 0.5) * 0.15);
-  turn(m.head, st === 'windup' ? 0.3 * wind : 0, 0, happy ? Math.sin(time * 2) * 0.12 : st === 'stunned' ? Math.sin(time * 10) * 0.2 : 0);
-  turn(m.jaw, st === 'windup' ? 0.55 * wind : angry ? 0.12 + Math.sin(time * 6) * 0.05 : happy ? 0.18 : 0.02);
-  m.body.position.y = chasing ? Math.abs(Math.sin(time * 9)) * 0.12 : Math.sin(time * 1.5) * 0.03;
-  turn(m.body, 0, 0, st === 'stunned' ? Math.sin(time * 18) * 0.1 : 0);
+  if (m.collar) m.collar.setEnabled(!happy);
+  // Wings: folded along the body at rest, half open and beating when chasing, spread wide on the windup.
+  const open = chasing ? 0.8 : st === 'windup' ? 0.7 + wind * 0.3 : happy ? 0.6 : angry ? 0.6 : 0.45;
+  const flap = Math.sin(time * (chasing ? 7 : 1.8));
+  for (const [n, s] of [['L', -1], ['R', 1]]) {
+    const beat = chasing ? flap * 0.45 : flap * 0.05;
+    pose(j['dwing0' + n], 0.05, s * (1 - open) * 0.7, s * (0.1 + beat - (1 - open) * 0.2));
+    pose(j['dwing1' + n], 0, -s * (1 - open) * 0.25, -s * (1 - open) * 0.3 + s * beat * 0.4);
+    for (let k = 0; k < 4; k++) pose(j['dwf' + n + k], 0, 0, -s * (1 - open) * 0.12);
+  }
+  // Legs: diagonal pairs step together; knees and hocks bend while each foot travels forward.
+  const walking = ['chase', 'return', 'friendly', 'idle'].includes(st) && d.moving;
+  const t = time * (chasing ? 9 : 6), amp = walking ? (chasing ? 0.55 : 0.4) : 0;
+  for (let i = 0; i < 4; i++) {
+    const ph = t + (i === 0 || i === 3 ? 0 : Math.PI), sw = Math.sin(ph) * amp, lift = walking ? Math.max(0, Math.cos(ph)) * amp : 0;
+    if (i < 2) { pose(j[`dleg${i}a`], sw); pose(j[`dleg${i}b`], -lift * 0.9); pose(j[`dleg${i}d`], lift * 0.6 - sw * 0.3); }
+    else { pose(j[`dleg${i}a`], sw); pose(j[`dleg${i}b`], lift * 0.8); pose(j[`dleg${i}c`], -lift * 0.9); pose(j[`dleg${i}d`], lift * 0.4 - sw * 0.3); }
+  }
+  // Spine: breathing, a sway with the stride, a crouch before striking.
+  const breathe = Math.sin(time * 1.5);
+  m.body.position.y = chasing ? Math.abs(Math.sin(t)) * 0.12 : breathe * 0.03 - wind * 0.15;
+  pose(j.droot, wind * 0.08, Math.sin(t) * 0.04 * (amp > 0 ? 1 : 0), st === 'stunned' ? Math.sin(time * 18) * 0.1 : 0);
+  pose(j.dchest, breathe * 0.02 - wind * 0.1, -Math.sin(t) * 0.05 * (amp > 0 ? 1 : 0), 0);
+  // Neck: rears back on the windup, lunges on the strike, looks around when calm.
+  const look = angry ? 0 : Math.sin(time * 0.5) * 0.2;
+  const rear = st === 'windup' ? -0.3 * wind : st === 'recover' ? 0.25 : Math.sin(time * 1.1) * 0.04;
+  pose(j.dneck0, rear * 0.6, look * 0.4, 0);
+  pose(j.dneck1, rear * 0.5, look * 0.4, 0);
+  pose(j.dneck2, rear * 0.4 + (angry ? 0.12 : 0), look * 0.3, happy ? Math.sin(time * 2) * 0.08 : 0);
+  pose(j.dhead, st === 'windup' ? 0.35 * wind : angry ? 0.1 : 0, 0, happy ? Math.sin(time * 2) * 0.12 : st === 'stunned' ? Math.sin(time * 10) * 0.2 : 0);
+  pose(j.djaw, st === 'windup' ? 0.6 * wind : angry ? 0.15 + Math.sin(time * 6) * 0.06 : happy ? 0.2 : 0.03 + Math.max(0, breathe) * 0.03);
+  // Tail: a travelling wave, faster and wider when happy, lashing when angry.
+  const tf = happy ? 5 : angry ? 3.5 : 1.6, ta = happy ? 0.22 : angry ? 0.16 : 0.09;
+  for (let k = 0; k < 5; k++) pose(j['dtail' + k], Math.sin(time * 1.2 - k) * 0.03 + (k === 0 ? 0.05 : 0), Math.sin(time * tf - k * 0.8) * ta, 0);
   const eye = happy ? EYE.happy : st === 'stunned' ? EYE.dazed : angry ? EYE.angry : EYE.calm;
   if (m._eye !== eye) { m._eye = eye; m.eyeMat.emissiveColor = lin(eye).scale(3); }
   const mk = m.marker;

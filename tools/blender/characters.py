@@ -390,111 +390,180 @@ DRAGON_COLOURS = {
 }
 
 
+DRAGON_SPINE = [(0, 1.55, -0.9), (0, 1.7, 0.2), (0, 2.0, 1.05), (0, 2.6, 1.5), (0, 3.15, 1.68), (0, 3.5, 1.9)]
+DRAGON_TAIL = [(0, 1.55, -1.25), (0, 1.32, -1.95), (0, 1.05, -2.6), (0, 0.8, -3.25), (0, 0.62, -3.85), (0, 0.55, -4.45)]
+DRAGON_TAIL_R = [0.44, 0.33, 0.24, 0.17, 0.11, 0.06]
+DRAGON_LEGS = [(-0.5, 0.75, 0), (0.5, 0.75, 0), (-0.52, -0.95, 1), (0.52, -0.95, 1)]
+
+
+def _wing_geo(s):
+    sh, el, wr = (s * 0.42, 2.35, 0.5), (s * 1.35, 3.2, 0.2), (s * 2.25, 3.6, -0.3)
+    tips = [(s * 3.2, 2.7, -0.95), (s * 2.75, 1.95, -1.4), (s * 2.0, 1.7, -1.45), (s * 1.3, 1.85, -1.25)]
+    return sh, el, wr, tips
+
+
+def _leg_geo(i):
+    x, z, back = DRAGON_LEGS[i]
+    X = x * 1.18
+    if back:
+        return back, [(X, 1.45, z), (X, 0.85, z + 0.3), (X, 0.42, z - 0.12), (X, 0.14, z + 0.08), (X, 0.06, z + 0.5)]
+    return back, [(X, 1.6, z), (X * 1.04, 0.85, z - 0.05), (X * 1.04, 0.2, z + 0.08), (X * 1.04, 0.06, z + 0.5)]
+
+
+def dragon_bones():
+    sp, tp = DRAGON_SPINE, DRAGON_TAIL
+    bones = [('droot', sp[0], sp[1], None), ('dchest', sp[1], sp[2], 'droot'),
+             ('dneck0', sp[2], sp[3], 'dchest'), ('dneck1', sp[3], sp[4], 'dneck0'), ('dneck2', sp[4], sp[5], 'dneck1'),
+             ('dhead', (0, 3.55, 1.95), (0, 3.62, 2.95), 'dneck2'), ('djaw', (0, 3.5, 2.05), (0, 3.42, 2.85), 'dhead')]
+    for k in range(5):
+        bones.append((f'dtail{k}', tp[k], tp[k + 1], 'droot' if k == 0 else f'dtail{k - 1}'))
+    for side, s in (('L', -1), ('R', 1)):
+        sh, el, wr, tips = _wing_geo(s)
+        bones += [(f'dwing0{side}', sh, el, 'dchest'), (f'dwing1{side}', el, wr, f'dwing0{side}')]
+        bones += [(f'dwf{side}{k}', wr, t, f'dwing1{side}') for k, t in enumerate(tips)]
+    for i in range(4):
+        back, pts = _leg_geo(i)
+        names = ['a', 'b', 'c', 'd'] if back else ['a', 'b', 'd']
+        par = 'droot' if back else 'dchest'
+        for k, nm in enumerate(names):
+            bones.append((f'dleg{i}{nm}', pts[k], pts[k + 1], par))
+            par = f'dleg{i}{nm}'
+    return bones
+
+
 def build_dragon():
+    """One skinned dragon (three colour atlases): continuous body, neck and tail on a spine, jointed legs, folding wings."""
     reset()
     root = empty('dragon')
     body = empty('dbody', (0, 0, 0), root)
-    parts = {'scales': [], 'membrane': [], 'horn': []}
-    sc, hn, mb = parts['scales'], parts['horn'], parts['membrane']
+    rig = make_rig('dragonrig', dragon_bones(), body)
+    rng = np.random.default_rng(3)
+    sc, hn, mb = [], [], []
+    parts = []
+    spine_bones = ['droot', 'dchest', 'dneck0', 'dneck1', 'dneck2', 'dtail0', 'dtail1', 'dtail2', 'dtail3', 'dtail4']
 
-    torso = blob('torso', [
+    trunk = blob('trunk', [
         dict(p=(0, 1.75, 0.65), R=0.68, s=(0.9, 1.0, 1.1)),
-        dict(p=(0, 1.62, -0.15), R=0.66, s=(0.85, 0.9, 1.35)),
-        dict(p=(0, 1.62, -0.95), R=0.56, s=(0.9, 0.95, 1.1)),
-        dict(p=(0, 2.1, 1.1), R=0.42),
-        *[dict(p=(s * 0.45, 1.78, 0.75), R=0.34) for s in (-1, 1)],
-        *[dict(p=(s * 0.45, 1.55, -0.95), R=0.42, s=(0.8, 1.15, 1.2)) for s in (-1, 1)],
-    ], res=0.045, parent=body, decimate=3200)
-    sc.append(torso)
-    # spine spikes on the body
-    for i, (z, y, h) in enumerate([(0.95, 2.5, 0.36), (0.45, 2.45, 0.42), (-0.05, 2.35, 0.42), (-0.55, 2.28, 0.38), (-1.0, 2.2, 0.32)]):
-        hn.append(tube(f'spike{i}', [(0, y - 0.15, z), (0, y + h * 0.55, z - 0.12), (0, y + h, z - 0.3)], [0.1, 0.05, 0.005], body))
+        dict(p=(0, 1.62, -0.15), R=0.66, s=(0.85, 0.92, 1.35)),
+        dict(p=(0, 1.6, -0.95), R=0.56, s=(0.9, 0.95, 1.1)),
+        dict(p=(0, 1.32, 0.3), R=0.5, s=(0.8, 0.6, 1.6)),
+        *[dict(p=(s * 0.45, 1.8, 0.75), R=0.34) for s in (-1, 1)],
+        *[dict(p=(s * 0.46, 1.55, -0.95), R=0.42, s=(0.8, 1.15, 1.2)) for s in (-1, 1)],
+        *chain([(0, 1.95, 0.95), (0, 2.6, 1.5), (0, 3.15, 1.68), (0, 3.5, 1.9)], [0.45, 0.33, 0.27, 0.25]),
+        *chain(DRAGON_TAIL, DRAGON_TAIL_R),
+    ], res=0.032, decimate=7500)
+    sc.append(trunk)
+    parts.append((trunk, spine_bones))
 
-    neck = empty('neck', (0, 2.1, 1.1), body)
-    npts = [(0, 2.0, 1.05), (0, 2.6, 1.5), (0, 3.15, 1.68), (0, 3.5, 1.9)]
-    sc.append(blob('neckm', chain(npts, [0.44, 0.33, 0.27, 0.25]), res=0.035, parent=neck, decimate=1500))
-    for i, (y, z) in enumerate([(2.7, 1.4), (3.15, 1.55)]):
-        hn.append(tube(f'nspike{i}', [(0, y, z), (0, y + 0.22, z - 0.12), (0, y + 0.32, z - 0.28)], [0.07, 0.035, 0.004], neck))
-
-    head = empty('dhead', (0, 3.55, 1.95), neck)
-    sc.append(blob('skull', [
+    head = blob('skull', [
         dict(p=(0, 3.7, 2.02), R=0.3, s=(1.0, 0.82, 1.2)),
-        dict(p=(0, 3.62, 2.42), R=0.22, s=(0.85, 0.72, 1.5)),
-        dict(p=(0, 3.57, 2.78), R=0.16, s=(0.9, 0.7, 1.3)),
-        *[dict(p=(s * 0.15, 3.8, 2.22), R=0.08, s=(1, 0.6, 2.2)) for s in (-1, 1)],
-        *[dict(p=(s * 0.2, 3.55, 2.05), R=0.14) for s in (-1, 1)],
-        *[dict(p=(s * 0.06, 3.63, 2.97), R=0.035, neg=True) for s in (-1, 1)],
-    ], res=0.02, parent=head, decimate=2200))
-    jaw = empty('jaw', (0, 3.52, 2.05), head)
-    sc.append(blob('jawm', [
-        dict(p=(0, 3.45, 2.15), R=0.2, s=(1.0, 0.6, 1.2)),
-        dict(p=(0, 3.44, 2.5), R=0.16, s=(0.85, 0.5, 1.6)),
-    ], res=0.02, parent=jaw, decimate=900))
+        dict(p=(0, 3.63, 2.42), R=0.22, s=(0.85, 0.72, 1.5)),
+        dict(p=(0, 3.58, 2.78), R=0.16, s=(0.9, 0.7, 1.3)),
+        *[dict(p=(s * 0.15, 3.82, 2.2), R=0.085, s=(1, 0.6, 2.4)) for s in (-1, 1)],     # brow ridges
+        *[dict(p=(s * 0.21, 3.56, 2.05), R=0.15) for s in (-1, 1)],                      # cheeks
+        *[dict(p=(s * 0.07, 3.68, 2.93), R=0.05) for s in (-1, 1)],                       # nostril bumps
+        *[dict(p=(s * 0.075, 3.69, 2.99), R=0.026, neg=True) for s in (-1, 1)],          # nostrils
+        *[dict(p=(s * 0.19, 3.75, 2.31), R=0.07, neg=True) for s in (-1, 1)],             # eye sockets
+        dict(p=(0, 3.5, 2.6), R=0.13, s=(0.85, 0.35, 2.4), neg=True),                     # mouth line
+    ], res=0.016, decimate=3200)
+    jaw = blob('jawm', [
+        dict(p=(0, 3.44, 2.15), R=0.2, s=(1.0, 0.6, 1.2)),
+        dict(p=(0, 3.42, 2.5), R=0.16, s=(0.88, 0.5, 1.6)),
+        dict(p=(0, 3.4, 2.78), R=0.1, s=(0.9, 0.55, 1.1)),
+        dict(p=(0, 3.32, 2.2), R=0.07, s=(0.6, 1, 1.5)),
+    ], res=0.016, decimate=1400)
+    sc += [head, jaw]
+    parts += [(head, ['dhead']), (jaw, ['djaw'])]
     for s in (-1, 1):
-        hn.append(tube(f'horn{s}', [(s * 0.16, 3.85, 1.95), (s * 0.28, 4.02, 1.65), (s * 0.33, 4.02, 1.3), (s * 0.3, 3.88, 1.05)],
-                       [0.085, 0.065, 0.04, 0.005], head))
-        hn.append(tube(f'horn2{s}', [(s * 0.25, 3.62, 1.85), (s * 0.42, 3.66, 1.62), (s * 0.5, 3.58, 1.42)], [0.05, 0.03, 0.004], head))
-        hn.append(tube(f'fang{s}', [(s * 0.1, 3.53, 2.82), (s * 0.1, 3.4, 2.84)], [0.025, 0.003], head))
-        for k in range(3):
-            hn.append(tube(f'tooth{s}{k}', [(s * 0.14, 3.52, 2.4 + k * 0.13), (s * 0.14, 3.44, 2.42 + k * 0.13)], [0.016, 0.002], head))
+        for o in (tube(f'horn{s}', [(s * 0.16, 3.86, 1.97), (s * 0.3, 4.05, 1.66), (s * 0.36, 4.05, 1.28), (s * 0.32, 3.9, 1.0)], [0.09, 0.068, 0.04, 0.005]),
+                  tube(f'horn2{s}', [(s * 0.26, 3.63, 1.88), (s * 0.44, 3.67, 1.64), (s * 0.53, 3.58, 1.42)], [0.055, 0.032, 0.004]),
+                  tube(f'cheek{s}', [(s * 0.3, 3.5, 2.0), (s * 0.42, 3.42, 1.86), (s * 0.48, 3.3, 1.72)], [0.04, 0.025, 0.003]),
+                  tube(f'fang{s}', [(s * 0.1, 3.53, 2.84), (s * 0.1, 3.38, 2.86)], [0.026, 0.003])):
+            hn.append(o)
+            parts.append((o, ['dhead']))
+        for k in range(4):
+            t = tube(f'tooth{s}{k}', [(s * 0.14, 3.52, 2.3 + k * 0.13), (s * 0.14, 3.43, 2.32 + k * 0.13)], [0.017, 0.002])
+            hn.append(t); parts.append((t, ['dhead']))
+            t = tube(f'ltooth{s}{k}', [(s * 0.13, 3.47, 2.36 + k * 0.13), (s * 0.13, 3.54, 2.38 + k * 0.13)], [0.014, 0.002])
+            hn.append(t); parts.append((t, ['djaw']))
+        t = tube(f'chin{s}', [(s * 0.06, 3.3, 2.3), (s * 0.08, 3.18, 2.2), (s * 0.08, 3.1, 2.05)], [0.03, 0.02, 0.003])
+        hn.append(t); parts.append((t, ['djaw']))
+    # a frill of spikes behind the skull
+    for k, a in enumerate((-0.9, -0.45, 0, 0.45, 0.9)):
+        t = tube(f'frill{k}', [(math.sin(a) * 0.22, 3.85, 1.85), (math.sin(a) * 0.34, 3.95 - abs(a) * 0.1, 1.6), (math.sin(a) * 0.4, 3.92 - abs(a) * 0.15, 1.42)], [0.04, 0.025, 0.003])
+        hn.append(t); parts.append((t, ['dhead', 'dneck2']))
+
+    # dorsal ridge: one row of spikes down neck, back and tail, sized by position
+    ridge = [(0, 2.5, 0.95, 0.36), (0, 2.45, 0.5, 0.42), (0, 2.36, 0.05, 0.42), (0, 2.28, -0.4, 0.38), (0, 2.2, -0.85, 0.32)]
+    for (y, z, r) in ((2.75, 1.35, 0.3), (3.0, 1.52, 0.27), (3.25, 1.62, 0.25), (3.5, 1.78, 0.24)):
+        ridge.append((0, y + r * 0.7, z - 0.04, 0.24))
+    for k in range(5):
+        a, b2 = Vector(DRAGON_TAIL[k]), Vector(DRAGON_TAIL[k + 1])
+        for f in (0.25, 0.75):
+            m = a.lerp(b2, f)
+            r = DRAGON_TAIL_R[k] + (DRAGON_TAIL_R[k + 1] - DRAGON_TAIL_R[k]) * f
+            ridge.append((0, m.y + r * 0.8, m.z, 0.28 * r / 0.44 + 0.05))
+    for k, (_, y, z, h) in enumerate(ridge):
+        t = tube(f'ridge{k}', [(0, y - h * 0.4, z), (0, y + h * 0.5, z - h * 0.35), (0, y + h, z - h * 0.8)], [h * 0.26, h * 0.13, 0.004])
+        hn.append(t); parts.append((t, spine_bones))
+    tip = sheet('tailtip', [(0, 0.55, -4.35), (0, 0.98, -4.7), (0, 0.55, -5.15), (0, 0.18, -4.7)], None, thick=0.06, cuts=3)
+    mb.append(tip); parts.append((tip, ['dtail4']))
+
     eyes = []
-    for s in (-1, 1):
-        eyes.append(ico('eye' + ('L' if s < 0 else 'R'), (s * 0.2, 3.76, 2.3), 0.06, head, sub=2))
-
-    # wings: bone arm + fingers + membrane, on a pivot at the shoulder
     for side, s in (('L', -1), ('R', 1)):
-        w = empty('wing' + side, (s * 0.4, 2.35, 0.5), body)
-        sh, el, wr = (s * 0.4, 2.35, 0.5), (s * 1.3, 3.15, 0.2), (s * 2.2, 3.55, -0.3)
-        tips = [(s * 3.05, 2.6, -1.0), (s * 2.5, 1.95, -1.35), (s * 1.7, 1.8, -1.25)]
-        sc.append(tube('warm' + side, [sh, el, wr], [0.1, 0.07, 0.05], w, smooth_pts=False))
+        eyes.append(ico('eye' + side, (s * 0.19, 3.75, 2.3), 0.062, None, sub=2, scale=(0.8, 0.85, 1.1)))
+        sh, el, wr, tips = _wing_geo(s)
+        wb = [f'dwing0{side}', f'dwing1{side}']
+        arm = tube('warm' + side, [sh, el, wr], [0.11, 0.075, 0.055], None, smooth_pts=False)
+        sc.append(arm); parts.append((arm, wb))
         for k, t in enumerate(tips):
-            sc.append(tube(f'wfinger{side}{k}', [wr, t], [0.045, 0.012], w, smooth_pts=False))
-        hn.append(tube('wclaw' + side, [wr, (s * 2.28, 3.78, -0.25)], [0.04, 0.004], w))
-        outline = [sh, el, wr, tips[0], (s * 2.65, 2.35, -1.2), tips[1], (s * 2.05, 2.0, -1.32), tips[2],
-                   (s * 1.0, 2.05, -1.0), (s * 0.45, 2.1, -0.6)]
-        mb.append(sheet('wmem' + side, outline, w, thick=0.035, sag=0.14, cuts=3))
+            f = tube(f'wfinger{side}{k}', [wr, tuple(Vector(wr).lerp(Vector(t), 0.5) + Vector((0, 0.06, 0))), t], [0.05, 0.03, 0.01])
+            sc.append(f); parts.append((f, [f'dwf{side}{k}']))
+        c = tube('wclaw' + side, [wr, (s * 2.33, 3.85, -0.22), (s * 2.3, 3.92, -0.12)], [0.045, 0.02, 0.003])
+        hn.append(c); parts.append((c, [f'dwing1{side}']))
+        # scalloped trailing edge between the finger tips
+        outline = [sh, el, wr, tips[0]]
+        for a_, b_ in zip(tips, tips[1:]):
+            m = Vector(a_).lerp(Vector(b_), 0.5)
+            outline += [(m.x * 0.93, m.y + 0.2, m.z + 0.12), b_]
+        outline += [(s * 0.85, 2.0, -0.95), (s * 0.47, 2.1, -0.55)]
+        mem = sheet('wmem' + side, outline, None, thick=0.03, sag=0.14, cuts=7)
+        mb.append(mem); parts.append((mem, ['dchest', 'droot'] + wb + [f'dwf{side}{k}' for k in range(4)]))
 
-    # legs: front legs straight, hind legs with a bent hock
-    for i, (x, z, back) in enumerate([(-0.5, 0.75, 0), (0.5, 0.75, 0), (-0.52, -0.95, 1), (0.52, -0.95, 1)]):
-        leg = empty(f'leg{i}', (x, 1.6, z), body)
-        sx = 1 if x > 0 else -1
-        X = x * 1.18
-        if back:
-            elems = [dict(p=(X, 1.45, z), R=0.4, s=(0.75, 1.15, 1.2)),
-                     *seg((X, 1.2, z + 0.15), (X, 0.85, z + 0.3), 0.26, 0.19),
-                     *seg((X, 0.85, z + 0.3), (X, 0.42, z - 0.12), 0.17, 0.13),
-                     *seg((X, 0.42, z - 0.12), (X, 0.14, z + 0.08), 0.13, 0.12),
-                     dict(p=(X, 0.1, z + 0.25), R=0.15, s=(1.0, 0.55, 1.6))]
-            foot = (X, z + 0.25)
-        else:
-            elems = [dict(p=(X, 1.6, z), R=0.3, s=(0.8, 1.2, 1.0)),
-                     *seg((X, 1.35, z), (X * 1.04, 0.85, z - 0.05), 0.22, 0.16),
-                     *seg((X * 1.04, 0.85, z - 0.05), (X * 1.04, 0.25, z + 0.08), 0.15, 0.12),
-                     dict(p=(X * 1.04, 0.1, z + 0.22), R=0.14, s=(1.0, 0.55, 1.6))]
-            foot = (X * 1.04, z + 0.22)
-        sc.append(blob(f'legm{i}', elems, res=0.03, parent=leg, decimate=900))
-        fx, fz = foot
-        for c in (-1, 0, 1):
-            hn.append(tube(f'claw{i}{c}', [(fx + c * 0.09, 0.1, fz + 0.18), (fx + c * 0.11, 0.04, fz + 0.32),
-                                           (fx + c * 0.11, 0.0, fz + 0.38)], [0.035, 0.022, 0.003], leg))
-
-    # tail: chain of pivots
-    parent = body
-    pts = [(0, 1.55, -1.35), (0, 1.3, -2.05), (0, 1.0, -2.7), (0, 0.75, -3.35), (0, 0.6, -3.95)]
-    radii = [0.42, 0.31, 0.22, 0.15, 0.09]
     for i in range(4):
-        t = empty(f'tail{i}', pts[i], parent)
-        sc.append(blob(f'tailm{i}', seg(pts[i], pts[i + 1], radii[i], radii[i + 1]), res=0.03, parent=t, decimate=600))
-        a, b2 = Vector(pts[i]), Vector(pts[i + 1])
-        mid = a.lerp(b2, 0.5)
-        hn.append(tube(f'tspike{i}', [(0, mid.y + radii[i] * 0.6, mid.z), (0, mid.y + radii[i] * 0.6 + 0.28 - i * 0.05, mid.z - 0.15)],
-                       [0.06 - i * 0.01, 0.004], t))
-        parent = t
-    mb.append(sheet('tailtip', [(0, 0.6, -3.85), (0, 0.95, -4.2), (0, 0.6, -4.6), (0, 0.28, -4.2)], parent, thick=0.06, cuts=2))
+        back, pts = _leg_geo(i)
+        X, z = pts[0][0], DRAGON_LEGS[i][1]
+        names = [f'dleg{i}{nm}' for nm in (['a', 'b', 'c', 'd'] if back else ['a', 'b', 'd'])]
+        if back:
+            elems = [dict(p=pts[0], R=0.42, s=(0.75, 1.15, 1.25)), *seg(pts[0], pts[1], 0.3, 0.2), *seg(pts[1], pts[2], 0.18, 0.13),
+                     *seg(pts[2], pts[3], 0.13, 0.12), dict(p=(X, 0.1, z + 0.25), R=0.15, s=(1.05, 0.55, 1.7))]
+        else:
+            elems = [dict(p=pts[0], R=0.31, s=(0.8, 1.2, 1.0)), *seg((X, 1.4, z), pts[1], 0.23, 0.16), *seg(pts[1], pts[2], 0.15, 0.12),
+                     dict(p=(pts[2][0], 0.1, z + 0.24), R=0.145, s=(1.05, 0.55, 1.6))]
+        leg = blob(f'legm{i}', elems, res=0.028, decimate=1100)
+        sc.append(leg); parts.append((leg, ['dchest' if not back else 'droot'] + names))
+        fx = pts[-1][0]
+        for c in (-1, 0, 1):
+            cl = tube(f'claw{i}{c}', [(fx + c * 0.1, 0.1, z + 0.36), (fx + c * 0.12, 0.05, z + 0.5), (fx + c * 0.12, 0.0, z + 0.58)], [0.04, 0.025, 0.003])
+            hn.append(cl); parts.append((cl, [names[-1]]))
+        cl = tube(f'dewclaw{i}', [(fx - np.sign(X) * 0.12, 0.16, z + 0.05), (fx - np.sign(X) * 0.16, 0.05, z - 0.05)], [0.03, 0.003])
+        hn.append(cl); parts.append((cl, [names[-1]]))
+
+    # The shadow collar the Sorcerer forged (the game hides it once the dragon is free).
+    bpy.ops.mesh.primitive_torus_add(major_radius=0.5, minor_radius=0.07, major_segments=40, minor_segments=10, location=P(0, 2.45, 1.4))
+    collar = bpy.context.active_object
+    collar.name = 'collar'
+    collar.rotation_euler = (math.radians(-55), 0, 0)
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    me = collar.data
+    me.transform(collar.matrix_world)
+    collar.matrix_world = collar.matrix_world.Identity(4)
+    for v in me.vertices:
+        v.co.z += 0.03 * math.sin(math.atan2(v.co.x, v.co.y) * 8)
+    assign([collar], flat_material('collar', hexcol('#9B5CFF'), rough=0.3, emit=2.5))
 
     eye_mat = flat_material('dragon-eye', hexcol('#FFC93C'), rough=0.2, emit=2.0)
-    for e in eyes:
-        assign([e], eye_mat)
+    assign(eyes, eye_mat)
 
     def paint(colours):
         base, belly, vein, _ = colours
@@ -504,12 +573,18 @@ def build_dragon():
 
     paint(DRAGON_COLOURS['gold'])
     allm = sc + mb + hn
-    print('dragon faces', stats(allm + eyes))
-    bake_model('dragon', allm, 1024, variants={
+    print('dragon faces', stats(allm + eyes + [collar]))
+    bake_model('dragon', allm, 1024, uv_weights={head: 2.0, jaw: 1.5}, variants={
         'green': lambda: paint(DRAGON_COLOURS['green']),
         'red': lambda: paint(DRAGON_COLOURS['red']),
         'gold': lambda: paint(DRAGON_COLOURS['gold']),
     })
+    for o, allowed in parts:
+        skin(o, rig, allowed, power=5)
+    bind([o for o, _ in parts], rig, 'dragonbody')
+    for e in eyes:
+        bone_parent(e, rig, 'dhead')
+    bone_parent(collar, rig, 'dneck0')
     export_model('dragon', root)
 
 
