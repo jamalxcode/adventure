@@ -48,7 +48,8 @@ const shots = process.argv[3];
   // Gold Dragon notices and attacks
   await td(() => __td.teleport(6, 2.5, 6)); await wait(100);
   await td(() => { __td.dragons.gold.heading = 0; });
-  await wait(1500);
+  // Software rendering runs at a couple of frames per second, so poll instead of a fixed wait.
+  for (let i = 0; i < 20 && ['idle', 'return'].includes(await td(() => __td.dragons.gold.state)); i++) await wait(500);
   const gs = await td(() => __td.dragons.gold.state);
   ok(['alert', 'chase', 'windup', 'recover'].includes(gs), 'Gold Dragon reacts to the hero (' + gs + ')');
   await shot('04-dragon');

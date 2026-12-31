@@ -205,3 +205,28 @@ test('No names from the old prototype remain in the game', () => {
     assert.doesNotMatch(src, /Yorgle|Grundle|Rhindle|Blinky|Chalice/i, f);
   }
 });
+
+test('Talking calms a hostile dragon for a while: no strike while it listens', async () => {
+  const { calmDragon } = await import('../src/ai.mjs');
+  const def = DRAGONS.gold, d = newDragon(def, { x: 0, z: 0 });
+  const hero = { x: 0, z: 2, hidden: false, sprinting: false, invulnerable: false };
+  d.state = 'windup'; d.t = 0.5;
+  assert.ok(calmDragon(d, 4));
+  const events = [];
+  for (let i = 0; i < 35; i++) events.push(...stepDragon(d, def, env(hero), 0.1).events);
+  assert.equal(d.state, 'listen'); assert.ok(!events.includes('hit'));
+  for (let i = 0; i < 10; i++) events.push(...stepDragon(d, def, env(hero), 0.1).events);
+  assert.notEqual(d.state, 'listen', 'patience runs out after the pause');
+});
+
+test('A dragon holds back while the hero carries its gift', () => {
+  const def = DRAGONS.gold, d = newDragon(def, { x: 0, z: 0 });
+  d.heading = 0;
+  const hero = { x: 0, z: 2, hidden: false, sprinting: false, invulnerable: false };
+  const events = [];
+  for (let i = 0; i < 60; i++) events.push(...stepDragon(d, def, env(hero, { offering: true }), 0.1).events);
+  assert.equal(d.state, 'listen'); assert.ok(!events.includes('hit') && !events.includes('alert'));
+  d.state = 'chase';
+  stepDragon(d, def, env(hero, { offering: true }), 0.1);
+  assert.equal(d.state, 'listen', 'picking up the gift calms a chasing dragon');
+});

@@ -32,7 +32,8 @@ export function perceives(d, hero, los, alreadyHunting = false) {
 
 /*
  env: { hero:{x,z,hidden,sprinting,invulnerable}, los(x1,z1,x2,z2), nav(x,z,goal)->{x,z}|null,
-        friendly, enraged, rand() }
+        friendly, enraged, offering, rand() }
+ offering: the hero carries what this dragon wants, so it stops to listen instead of attacking.
  Returns { vx, vz, events: [] }. Events: 'alert','windup','hit','miss','lost','home'.
 */
 export function stepDragon(d, def, env, dt) {
@@ -46,6 +47,7 @@ export function stepDragon(d, def, env, dt) {
 
   if (d.state === 'defeated') return { vx: 0, vz: 0, events: ev };
   if (env.friendly && !['friendly', 'stunned'].includes(d.state)) go('friendly');
+  if (!env.friendly && env.offering && dist < SIGHT_RANGE && ['alert', 'chase', 'windup', 'recover'].includes(d.state)) go('listen', { listenFor: 0 });
 
   switch (d.state) {
     case 'idle':
@@ -56,7 +58,14 @@ export function stepDragon(d, def, env, dt) {
         d.wanderT = 2.5 + rand() * 3;
       }
       goal = d.wander; speed = def.speed * 0.35;
-      if (perceives(d, hero, env.los)) { go('alert'); ev.push('alert'); goal = null; }
+      if (perceives(d, hero, env.los)) { if (env.offering) go('listen', { listenFor: 0 }); else { go('alert'); ev.push('alert'); } goal = null; }
+      break;
+    case 'listen':
+      // Calmed by the hero talking (for listenFor seconds) or by the gift the hero carries (as long as it is carried).
+      d.heading = angleTo(d, hero);
+      if (env.offering ? dist > SIGHT_RANGE * 1.3 : d.t > (d.listenFor || 0)) {
+        if (!env.offering && perceives(d, hero, env.los, true)) { go('alert'); ev.push('alert'); } else go('return');
+      }
       break;
     case 'alert':
       d.heading = angleTo(d, hero);
@@ -88,7 +97,7 @@ export function stepDragon(d, def, env, dt) {
     case 'return':
       goal = env.nav(d.x, d.z, d.home) || d.home; speed = def.speed * 0.7;
       if (fromHome < 1.5) { go('idle', { wanderT: 0 }); ev.push('home'); }
-      else if (fromHome < leash * 0.7 && perceives(d, hero, env.los)) { go('alert'); ev.push('alert'); goal = null; }
+      else if (fromHome < leash * 0.7 && perceives(d, hero, env.los)) { if (env.offering) go('listen', { listenFor: 0 }); else { go('alert'); ev.push('alert'); } goal = null; }
       break;
     case 'friendly':
       if (!env.friendly) { go('idle'); break; }
@@ -102,6 +111,13 @@ export function stepDragon(d, def, env, dt) {
     if (L > 0.3) { vx = gx / L * speed; vz = gz / L * speed; d.heading = Math.atan2(vx, vz); }
   }
   return { vx, vz, events: ev };
+}
+
+// Talking to an unfriendly dragon makes it stop and listen for a few seconds (no strike while it listens).
+export function calmDragon(d, seconds = 4) {
+  if (['defeated', 'friendly'].includes(d.state)) return false;
+  d.state = 'listen'; d.t = 0; d.listenFor = seconds;
+  return true;
 }
 
 export function hitDragon(d, knockFrom) {

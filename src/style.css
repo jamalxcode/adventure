@@ -48,3 +48,7 @@ kbd{font:inherit;font-size:.8em;opacity:.75;border:1px solid #ffffff55;border-ra
  .game-controls{bottom:12px!important}.game-controls button{padding:9px 8px!important;font-size:11px!important}
  .dialog{padding:14px;max-height:94vh}.dialog h1.title{font-size:26px}.controls{font-size:12px;line-height:1.45}.dialog p{font-size:13px;margin:2px 0 6px}
 }
+
+/* Knock-out fade */
+#blackout { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; }
+#blackout.fade { transition: opacity 1.6s ease-in 0.5s; }

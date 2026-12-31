@@ -21,6 +21,12 @@
 8. **Boss:** dodge the orbs (Space) and break the three pylons. Take the **Dragon Crown** and run home while the castle collapses.
 9. Place the crown on the Sun Castle pedestal and choose an ending.
 
+## Dragons and getting knocked out
+
+- **Talking** (E near a dragon) makes an unfriendly dragon stop and listen for about 4 seconds; back away before it loses patience.
+- A dragon will not attack while you carry what it wants: the Dragon Gold for the Gold Dragon, the Crown (with the blueprint read) for the Red Dragon.
+- Three hits knock you out: the screen fades and you wake up at the Golden Garden (or the Sun Castle sanctuary once you have touched the pedestal). Whatever you carried stays where you fell.
+
 ## Better endings
 
 - **Free the dragons:** read the blueprint in the Stone Archive.

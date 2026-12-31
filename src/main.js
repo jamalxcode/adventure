@@ -9,7 +9,7 @@ import {
   isHidden, segmentHitsBox, navWaypoint, WALL_H, CELL
 } from './world.mjs';
 import { moveCircle } from './physics.mjs';
-import { DRAGONS, newDragon, stepDragon, hitDragon, KARL, stepKarl } from './ai.mjs';
+import { DRAGONS, newDragon, stepDragon, hitDragon, calmDragon, KARL, stepKarl } from './ai.mjs';
 import { MIRRORS, startingMirrors, traceBeam, toggleMirror, RUNES, leverOrder, pullLever } from './puzzles.mjs';
 import { endingEligibility, mayEarnTrust, inventoryConsistent, currentObjective, ENDINGS } from './rules.mjs';
 import { loadModels, makeKit, worldUV, makeHero, animateHero, makeDragon, animateDragon, makeKarl, animateKarl, makeSorcerer, animateSorcerer, makeProp } from './models.js';
@@ -200,6 +200,13 @@ function music(dt) {
 // ---------- Messages ----------
 let gameTime = 0, msgUntil = 0;
 function msg(t, dur = 4) { notice.textContent = t; notice.style.opacity = '1'; msgUntil = gameTime + dur; }
+// A short fade to black, so being knocked out and waking up elsewhere reads as what it is.
+function blackout() {
+  let f = document.getElementById('blackout');
+  if (!f) { f = document.createElement('div'); f.id = 'blackout'; f.setAttribute('aria-hidden', 'true'); document.getElementById('game').after(f); }
+  f.classList.remove('fade'); f.style.opacity = '1'; void f.offsetWidth;
+  f.classList.add('fade'); f.style.opacity = '0';
+}
 
 // ---------- Scene ----------
 let engine, scene, camera, sun, shadows, glow, kit, models, pipeline, ssao, waterMat;
@@ -586,8 +593,11 @@ function hurt(source) {
   hero.position.set(back.x, 0, back.z); camera.target.set(back.x, 1.6, back.z);
   for (const d of Object.values(dragons)) if (!['defeated', 'friendly'].includes(d.state)) { d.state = 'return'; d.t = 0; }
   orbs.forEach(o => o.mesh.dispose()); orbs.length = 0;
-  msg('You were knocked out and woke up at ' + (flag('SANCTUARY') ? 'the Sun Castle sanctuary' : 'the Golden Garden') + '. Anything you carried was left where you fell.', 7);
-  renderHud(true); save();
+  blackout();
+  renderHud(true);
+  msg('You were knocked out by ' + source.charAt(0).toLowerCase() + source.slice(1) + ' and woke up at ' + (flag('SANCTUARY') ? 'the Sun Castle sanctuary' : 'the Golden Garden') +
+    '. Anything you carried was left where you fell' + '.', 8);
+  save();
 }
 
 function tryAttack() {
@@ -623,6 +633,11 @@ function tryDodge() {
 
 // ---------- Interactions ----------
 const DOOR_NAMES = { SUN_OPEN: 'Sun Castle', FROST_OPEN: 'Frost Castle', SHADOW_OPEN: 'Shadow Castle' };
+// The hero carries what this dragon wants, so it holds back and lets the hero come close.
+function offering(id) {
+  if (!mayEarnTrust(state.flags, id.toUpperCase())) return false;
+  return (id === 'gold' && holding('treasure')) || (id === 'red' && holding('crown') && flag('BLUEPRINT'));
+}
 function friendly(id) { return flag(id.toUpperCase() + '_TRUST') || (flag('DRAGONS_FREE') && dragons[id].state !== 'defeated'); }
 
 function interactions() {
@@ -705,11 +720,13 @@ function talkDragon(def) {
     setFlag('RED_TRUST', 200); sfx('win'); d.state = 'friendly';
     msg('You show the Red Dragon the blueprint’s promise. It bows its head: no more collars. The Red Dragon trusts you!', 7); return;
   }
+  if (!(def.id === 'red' && holding('crown'))) calmDragon(d, 4);
   msg({
-    gold: 'The Gold Dragon growls and guards its empty nest. Something precious was stolen from it.',
-    green: 'The Green Dragon snorts. Its collar glows with the same light as the Mirror Hall.',
-    red: 'The Red Dragon roars. Maybe the ancient blueprint explains how to calm it.'
-  }[def.id], 6);
+    gold: 'The Gold Dragon pauses to listen, then growls and guards its empty nest. Something precious was stolen from it. Back away before it loses patience!',
+    green: 'The Green Dragon stops and snorts. Its collar glows with the same light as the Mirror Hall. Back away before it loses patience!',
+    red: holding('crown') ? 'The Red Dragon eyes the Crown and roars. Without the ancient blueprint’s promise, it will not listen. Run!'
+      : 'The Red Dragon stops and roars. Maybe the ancient blueprint explains how to calm it. Back away before it loses patience!'
+  }[def.id], 7);
 }
 
 function openDoorAnim(d) { const dm = doorMeshes.get(d); if (dm) dm.opening = true; }
@@ -941,7 +958,7 @@ function renderHud(force = false) {
   if (room !== lastRoom) {
     const first = lastRoom === -1; lastRoom = room; force = true;
     if (!state.visited.includes(room)) { state.visited.push(room); state.score += 5; }
-    if (!first) msg(rooms[room].name, 2);
+    if (!first && gameTime >= msgUntil) msg(rooms[room].name, 2);
     if (room === 6 && setFlag('COLLAR')) msg('The Gold Dragon wears a glowing shadow collar. Someone is controlling the dragons!', 7);
     save();
   }
@@ -1004,7 +1021,7 @@ function tick(dt) {
   for (const def of Object.values(DRAGONS)) {
     const d = dragons[def.id], m = dragonModels[def.id];
     const enraged = def.id === 'red' && flag('CROWN') && !flag('ENDING') && !friendly('red');
-    const res = stepDragon(d, def, { hero: heroInfo, los, nav, friendly: friendly(def.id), enraged }, dt);
+    const res = stepDragon(d, def, { hero: heroInfo, los, nav, friendly: friendly(def.id), enraged, offering: offering(def.id) }, dt);
     let mvx = res.vx, mvz = res.vz;
     if (d.knock) { mvx += d.knock.x; mvz += d.knock.z; d.knock.x *= 0.85; d.knock.z *= 0.85; if (Math.hypot(d.knock.x, d.knock.z) < 0.2) d.knock = null; }
     const nd = moveCircle(d.x, d.z, mvx * dt, mvz * dt, DRAGON_R, solids());
